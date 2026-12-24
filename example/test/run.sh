@@ -43,8 +43,19 @@ post() { # path, commit, other curl options
 }
 upload() { tar -C "$2" -czf "$work/release.tgz" . && post release "$1" --data-binary "@$work/release.tgz"; }
 
+check() { # The action's answer for the running container.
+  : > "$work/output"
+  GITHUB_OUTPUT="$work/output" INPUT_STEP=check INPUT_URL=$1 INPUT_FILES=example/Dockerfile INPUT_BASE_IMAGE="" \
+    ./action.sh > /dev/null 2>&1 || fail "the action's check failed"
+  grep "^$2=" "$work/output"
+}
+
 a=$(printf 'a%.0s' {1..40}) b=$(printf 'b%.0s' {1..40})
 start -v "$id:/data"
+expect "needs an image when nothing answers" "$(check http://127.0.0.1:1 kind)" kind=image
+expect "needs an image when another one runs" "$(check "$app" kind)" kind=image
+start -v "$id:/data" -e "LAUNCH_HASH=$(check "$app" hash | cut -d= -f2)"
+expect "needs no image when the hash is the same" "$(check "$app" kind)" kind=release
 expect "starts the app in the image" "$(curl -s "$app/")" '"release":"image","visits":1'
 expect "sees the volume" "$(curl -s "$app/_launch/version")" '"volume":true'
 
@@ -80,6 +91,7 @@ expect "keeps the release when the container restarts" "$(curl -s "$app/healthz"
 docker exec "$id" sh -c '(sh -c "sleep 1 & exec sleep 0.1" &)'; sleep 12
 expect "leaves no dead processes" "zombies: $(docker exec "$id" ps -o stat | grep -c '^Z')" "zombies: 0"
 
-start
+start -e "LAUNCH_HASH=$(check "$app" hash | cut -d= -f2)"
 expect "sees that there is no volume" "$(curl -s "$app/_launch/version")" '"volume":false'
+expect "needs an image without a volume" "$(check "$app" kind)" kind=image
 expect "refuses uploads without one" "$(upload "$a" example/app)" "deploy an image"

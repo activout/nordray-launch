@@ -14,7 +14,8 @@ check() {
   hash=$(sha256sum -- "${files[@]}")
   hash=$(printf '%s\n%s\n' "$base" "$hash" | sha256sum | cut -c1-16)
   version=$(curl -fsS -m 10 --retry 2 "$url/_launch/version" || true)
-  if jq -e --arg hash "$hash" '.hash == $hash and .volume' <<< "$version" > /dev/null 2>&1; then kind=release; fi
+  # Compared as text: with no input, older versions of jq -e report success.
+  if [ "$(jq -r --arg hash "$hash" '.hash == $hash and .volume' <<< "$version" 2> /dev/null)" = true ]; then kind=release; fi
   echo "Running: ${version:-no answer}"
   echo "This commit: $hash, so deploy: $kind"
   { echo "hash=$hash"; echo "kind=$kind"; } >> "$GITHUB_OUTPUT"
