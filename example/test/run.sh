@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Runs the example in Docker as it would run in production: nordray-launch as process 1, with a volume.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+id=nordray-launch-test-$$
+work=$(mktemp -d)
+cleanup() {
+  docker rm -f "$id" "$id-issuer" > /dev/null 2>&1 || true
+  docker volume rm "$id" > /dev/null 2>&1 || true
+  docker network rm "$id" > /dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+fail() { echo "FAILED: $*"; docker logs "$id" 2>&1 | tail -20; exit 1; }
+expect() { [[ "$2" == *"$3"* ]] || fail "$1: expected $3, got $2"; echo "ok: $1"; }
+
+docker build -q -t nordray-launch:test . > /dev/null
+docker build -q --build-arg LAUNCH=nordray-launch:test --build-arg SOURCE_VERSION=image -t "$id" example > /dev/null
+docker network create "$id" > /dev/null
+docker run -d --name "$id-issuer" --network "$id" --network-alias issuer -v "$PWD/example/test/issuer.mjs:/issuer.mjs:ro" \
+  node:26-alpine node /issuer.mjs > /dev/null
+
+mkdir -m 755 "$work/vault" && cp example/test/one.kdbx "$work/vault/app.kdbx" && chmod 644 "$work/vault/app.kdbx"
+
+start() { # The rest are options to docker run.
+  docker rm -f "$id" > /dev/null 2>&1 || true
+  docker run -d --name "$id" --network "$id" -p 127.0.0.1::8080 -e LAUNCH_ISSUER=http://issuer:9000 \
+    -e LAUNCH_AUDIENCE=http://app:8080 -e LAUNCH_REPOSITORY=example/app -e 'LAUNCH_REF=refs/tags/v*' \
+    -v "$work/vault:/vault:ro" -e NORDRAY_VAULT_FILE=/vault/app.kdbx \
+    -e "NORDRAY_VAULT_KEYFILE=$(base64 < example/test/test.keyx | tr -d '\n')" \
+    -e 'LAUNCH_CHECK=nordray-vault -- nordray-launch noop' "$@" "$id" > /dev/null
+  locate
+}
+locate() {
+  app=http://$(docker port "$id" 8080 | head -1)
+  for _ in $(seq 50); do curl -fs -m 5 "$app/healthz" > /dev/null && return; sleep 0.2; done
+  fail "the app does not answer"
+}
+post() { # path, commit, other curl options
+  local token
+  token=$(docker exec "$id-issuer" wget -qO- "http://localhost:9000/token?ref=refs/tags/v1&sha=$2")
+  curl -sS -X POST -H "Authorization: Bearer $token" "${@:3}" "$app/_launch/$1"
+}
+upload() { tar -C "$2" -czf "$work/release.tgz" . && post release "$1" --data-binary "@$work/release.tgz"; }
+
+a=$(printf 'a%.0s' {1..40}) b=$(printf 'b%.0s' {1..40})
+start -v "$id:/data"
+expect "starts the app in the image" "$(curl -s "$app/")" '"release":"image","visits":1'
+expect "sees the volume" "$(curl -s "$app/_launch/version")" '"volume":true'
+
+# One request after the other from here to the end of the swaps. None may fail.
+touch "$work/probe"
+( while [ -e "$work/probe" ]; do curl -s -o /dev/null -m 20 -w '%{http_code} %{time_total}\n' "$app/healthz"; done > "$work/codes" ) &
+probe=$!
+curl -sN "$app/stream" > "$work/stream" & stream=$!
+expect "swaps in a release" "$(upload "$a" example/app)" '"ok":true'
+expect "runs it with the data kept" "$(curl -s "$app/")" "\"release\":\"$a\",\"visits\":2"
+mkdir "$work/bad" && echo 'process.exit(1)' > "$work/bad/server.mjs"
+expect "refuses a broken release" "$(upload "$b" "$work/bad")" '"ok":false'
+expect "runs the one before" "$(curl -s "$app/healthz")" "ok $a"
+expect "has the secret" "$(curl -s "$app/")" '"secret":5'
+cat example/test/two.kdbx > "$work/vault/app.kdbx"
+expect "restarts" "$(post restart "$a")" '"ok":true'
+expect "has the changed secret" "$(curl -s "$app/")" '"secret":12'
+echo damaged > "$work/vault/app.kdbx"
+expect "does not restart with a damaged vault" "$(post restart "$a")" 'LAUNCH_CHECK failed'
+cat example/test/two.kdbx > "$work/vault/app.kdbx"
+rm "$work/probe"; wait "$probe"; kill "$stream" 2> /dev/null || true
+if grep -v '^200 ' "$work/codes"; then fail "requests failed"; fi
+echo "ok: none of $(wc -l < "$work/codes" | tr -d ' ') requests failed, the slowest took $(sort -k2 -n "$work/codes" | tail -1 | cut -d' ' -f2) s"
+[ -s "$work/stream" ] || fail "nothing was streamed"
+
+began=$SECONDS
+docker restart -t 30 "$id" > /dev/null
+locate
+expect "keeps the release when the container restarts" "$(curl -s "$app/healthz")" "ok $a"
+[ $((SECONDS - began)) -lt 15 ] || fail "stopping took too long"
+[ "$(docker logs "$id" 2>&1 | grep -c 'running release')" = 2 ] || fail "did not restart once"
+
+docker exec "$id" sh -c '(sh -c "sleep 1 & exec sleep 0.1" &)'; sleep 12
+expect "leaves no dead processes" "zombies: $(docker exec "$id" ps -o stat | grep -c '^Z')" "zombies: 0"
+
+start
+expect "sees that there is no volume" "$(curl -s "$app/_launch/version")" '"volume":false'
+expect "refuses uploads without one" "$(upload "$a" example/app)" "deploy an image"

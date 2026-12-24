@@ -1,0 +1,50 @@
+name: Nordray Launch
+description: Replace the app in a running container with a new release, for GitHub Actions and Forgejo Actions.
+author: Activout AB
+branding:
+  icon: refresh-cw
+  color: gray-dark
+
+inputs:
+  step:
+    description: >-
+      check: is a release upload enough, or is a new image needed? upload: upload a release. restart: restart the
+      running release, so that it reads its secrets anew.
+    required: true
+  url:
+    description: The app's public URL. It is also the token's audience, so it must be the app's LAUNCH_AUDIENCE.
+    required: true
+  files:
+    description: "For check: the files, apart from the app, that the image is built from. Whitespace-separated."
+    required: false
+    default: Dockerfile
+  base-image:
+    description: "For check: the image's base image. A new version of it then gives a new image."
+    required: false
+    default: ""
+  path:
+    description: "For upload: the directory with the release."
+    required: false
+    default: release
+
+outputs:
+  kind:
+    description: "From check: release or image."
+    value: ${{ steps.run.outputs.kind }}
+  hash:
+    description: "From check: build the image with this as LAUNCH_HASH."
+    value: ${{ steps.run.outputs.hash }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        INPUT_STEP: ${{ inputs.step }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_BASE_IMAGE: ${{ inputs.base-image }}
+        INPUT_PATH: ${{ inputs.path }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: bash "$ACTION_PATH/action.sh"

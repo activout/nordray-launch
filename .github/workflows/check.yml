@@ -1,0 +1,19 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build --target test --output type=cacheonly .
+      # The real binary as process 1 of a container, with a volume and nordray-vault.
+      - run: example/test/run.sh
+      - run: shellcheck action.sh example/test/run.sh

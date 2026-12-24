@@ -1,0 +1,110 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/http/httputil"
+)
+
+type server struct {
+	c      *config
+	s      *supervisor
+	auth   *gatekeeper
+	volume bool
+	proxy  http.Handler
+}
+
+func newServer(c *config, s *supervisor, volume bool) *server {
+	transport := &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: 256} // And no proxy.
+	s.stopped = transport.CloseIdleConnections
+	return &server{c: c, s: s, auth: &gatekeeper{c: c}, volume: volume, proxy: &httputil.ReverseProxy{
+		Transport:     transport,
+		FlushInterval: -1,
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.URL.Scheme, r.Out.URL.Host = "http", fmt.Sprintf("127.0.0.1:%d", c.childPort)
+			// The app sees the request as it came: ReverseProxy drops these headers and cleans the query.
+			r.Out.Host = r.In.Host
+			r.Out.URL.RawQuery = r.In.URL.RawQuery
+			for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+				if values, ok := r.In.Header[name]; ok {
+					r.Out.Header[name] = values
+				}
+			}
+		},
+		// Never the URL: it may hold secrets, such as OAuth codes.
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if r.Context().Err() == nil {
+				log.Printf("forwarding failed: %v", err)
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		},
+	}}
+}
+
+// ServeHTTP compares whole paths. http.ServeMux would redirect some of the app's, such as those with a double slash.
+func (h *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/_launch/version":
+		reply(w, http.StatusOK, map[string]any{"hash": h.c.hash, "release": name(h.s.running()), "volume": h.volume})
+	case "/_launch/release":
+		if who := h.allow(w, r, h.c.ref); who != nil {
+			if !isCommit(who.SHA) {
+				http.Error(w, "the token names no commit", http.StatusBadRequest)
+				return
+			}
+			finish(w, h.s.deploy(who.SHA, http.MaxBytesReader(w, r.Body, h.c.maxBytes)))
+		}
+	case "/_launch/restart":
+		if h.allow(w, r, h.c.restartRef) != nil {
+			finish(w, h.s.restart())
+		}
+	default:
+		if h.s.gate.enter(r.Context()) != nil {
+			return
+		}
+		defer h.s.gate.leave()
+		w.Header()["Content-Type"] = nil // Otherwise net/http guesses one when the app sends none.
+		h.proxy.ServeHTTP(w, r)
+	}
+}
+
+func (h *server) allow(w http.ResponseWriter, r *http.Request, ref string) *claims {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "use POST", http.StatusMethodNotAllowed)
+		return nil
+	}
+	who, err := h.auth.verify(r.Context(), r.Header.Get("Authorization"), ref)
+	switch {
+	case errors.Is(err, errForbidden):
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return nil
+	case err != nil:
+		log.Printf("token refused: %v", err)
+		http.Error(w, "the token is not valid here", http.StatusUnauthorized)
+		return nil
+	case !h.volume:
+		// Without one there may be several pods, of which this reaches a single one.
+		http.Error(w, "no volume is mounted at LAUNCH_DATA: deploy an image", http.StatusConflict)
+		return nil
+	}
+	return who
+}
+
+func finish(w http.ResponseWriter, r result) {
+	status := http.StatusOK
+	if !r.OK {
+		status = http.StatusInternalServerError
+	}
+	reply(w, status, r)
+}
+
+func reply(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(body)
+}
