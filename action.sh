@@ -2,9 +2,10 @@
 # The steps of action.yml.
 set -euo pipefail
 url=${INPUT_URL%/}
-# Only an origin, so that curl cannot be made to read a file or another path. Over http, others on the network could
-# replace the release. The value is not printed: it could hold workflow commands.
-if ! [[ $url =~ ^https://[][A-Za-z0-9.:_-]+$ || $url =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?$ ]]; then
+# Only an origin, so that curl cannot be made to read a file or another path, or send the token to several hosts: it
+# expands [0-9] and {a,b}. Over http, others on the network could replace the release. The value is not printed: it could
+# hold workflow commands.
+if ! [[ $url =~ ^https://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?$ || $url =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?$ ]]; then
   echo "::error::url must be https://<host>, without a path (http only for localhost)"
   exit 1
 fi

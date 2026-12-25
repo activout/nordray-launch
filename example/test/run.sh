@@ -50,7 +50,8 @@ check() { # The action's answer for the running container.
 }
 
 for url in "file://$PWD/LICENSE#" http://app.example.com https://user@app.example.com https://app.example.com/path \
-  'https://app.example.com?' 'https://app.example.com#' $'https://app.example.com\nx' -K/dev/null ""; do
+  'https://app.example.com?' 'https://app.example.com#' $'https://app.example.com\nx' -K/dev/null "" \
+  'https://app[0-9].example.com' 'https://app.example.com:[8000-8002]' 'https://[1-3]' 'https://{a,b}.example.com'; do
   if INPUT_STEP=check INPUT_URL=$url INPUT_FILES=LICENSE INPUT_BASE_IMAGE="" GITHUB_OUTPUT=/dev/null ./action.sh > "$work/output" 2>&1 ||
     ! grep -q '^::error::url must be' "$work/output"; then fail "the action accepts the URL $url"; fi
 done
