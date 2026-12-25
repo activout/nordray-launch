@@ -22,7 +22,11 @@ type server struct {
 func newServer(c *config, s *supervisor, volume bool) *server {
 	transport := &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: 256} // And no proxy.
 	s.stopped = transport.CloseIdleConnections
-	return &server{c: c, s: s, auth: &gatekeeper{c: c}, volume: volume, need: size(c.bundled) + c.minFree, proxy: &httputil.ReverseProxy{
+	_, block, err := space(c.data)
+	if err != nil {
+		block = 4096
+	}
+	return &server{c: c, s: s, auth: &gatekeeper{c: c}, volume: volume, need: size(c.bundled, block) + c.minFree, proxy: &httputil.ReverseProxy{
 		Transport:     transport,
 		FlushInterval: -1,
 		Rewrite: func(r *httputil.ProxyRequest) {

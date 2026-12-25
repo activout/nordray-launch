@@ -433,6 +433,27 @@ func TestUploadsDoNotWaitForAStartThatNeverComes(t *testing.T) {
 	want(t, "restart", s.restart().OK, false)
 }
 
+func TestRoomBeforeTheFirstUpload(t *testing.T) {
+	l := launch(t, func(c *config) { c.data = filepath.Join(c.data, "not", "yet"); c.minFree = 1 })
+	if v := l.get(t, "/_launch/version"); !strings.Contains(v, `"room":true`) {
+		t.Error(v)
+	}
+	status, body := l.upload(t, sha("a"), "app")
+	want(t, body, status, 200)
+}
+
+func TestSizeCountsBlocksAndFollowsTheFirstLink(t *testing.T) {
+	dir := t.TempDir()
+	os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "sub", "small"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(dir, "larger"), make([]byte, 4097), 0o644)
+	os.WriteFile(filepath.Join(dir, "empty"), nil, 0o644)
+	link := filepath.Join(t.TempDir(), "link")
+	os.Symlink(dir, link)
+	want(t, "directory", size(dir, 4096), int64(5*4096))
+	want(t, "link to it", size(link, 4096), int64(5*4096))
+}
+
 func TestFootprint(t *testing.T) {
 	want(t, "empty", footprint("a", 0, 4096), int64(4096))
 	want(t, "one byte", footprint("a", 1, 4096), int64(2*4096))
