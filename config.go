@@ -24,6 +24,7 @@ type config struct {
 
 	startTimeout, drainTimeout, stopTimeout time.Duration
 	maxBytes                                int64
+	minFree                                 int64 // Left on the volume for the app while a release is unpacked.
 
 	check   []string // Must succeed before the running app is stopped.
 	command []string // Starts the app, in the release's directory.
@@ -81,6 +82,7 @@ func readConfig(getenv func(string) string, command []string) (*config, error) {
 		drainTimeout: duration("DRAIN_TIMEOUT", 3*time.Second),
 		stopTimeout:  duration("STOP_TIMEOUT", 15*time.Second),
 		maxBytes:     number("MAX_BYTES", 300_000_000),
+		minFree:      number("MIN_FREE", 100_000_000),
 		check:        strings.Fields(text("CHECK", "")),
 		command:      command,
 	}

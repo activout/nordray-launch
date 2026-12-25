@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httputil"
@@ -14,13 +15,18 @@ type server struct {
 	s      *supervisor
 	auth   *gatekeeper
 	volume bool
+	need   int64 // Free space for a release like the one in the image.
 	proxy  http.Handler
 }
 
 func newServer(c *config, s *supervisor, volume bool) *server {
 	transport := &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: 256} // And no proxy.
 	s.stopped = transport.CloseIdleConnections
-	return &server{c: c, s: s, auth: &gatekeeper{c: c}, volume: volume, proxy: &httputil.ReverseProxy{
+	_, block, err := space(c.data)
+	if err != nil {
+		block = 4096
+	}
+	return &server{c: c, s: s, auth: &gatekeeper{c: c}, volume: volume, need: size(c.bundled, block) + c.minFree, proxy: &httputil.ReverseProxy{
 		Transport:     transport,
 		FlushInterval: -1,
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -48,14 +54,19 @@ func newServer(c *config, s *supervisor, volume bool) *server {
 func (h *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/_launch/version":
-		reply(w, http.StatusOK, map[string]any{"hash": h.c.hash, "release": name(h.s.running()), "volume": h.volume})
+		reply(w, http.StatusOK, map[string]any{"hash": h.c.hash, "release": name(h.s.running()), "volume": h.volume,
+			"room": h.room()})
 	case "/_launch/release":
 		if who := h.allow(w, r, h.c.ref); who != nil {
 			if !isCommit(who.SHA) {
 				http.Error(w, "the token names no commit", http.StatusBadRequest)
 				return
 			}
-			finish(w, h.s.deploy(who.SHA, http.MaxBytesReader(w, r.Body, h.c.maxBytes)))
+			body := http.MaxBytesReader(w, r.Body, h.c.maxBytes)
+			result := h.s.deploy(who.SHA, body)
+			// A proxy may answer 502 instead of passing on a reply that comes before it has sent the whole upload.
+			io.Copy(io.Discard, body)
+			finish(w, result)
 		}
 	case "/_launch/restart":
 		if h.allow(w, r, h.c.restartRef) != nil {
@@ -69,6 +80,13 @@ func (h *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header()["Content-Type"] = nil // Otherwise net/http guesses one when the app sends none.
 		h.proxy.ServeHTTP(w, r)
 	}
+}
+
+// room tells whether a release is likely to fit on the volume. If not, CI deploys an image, which frees the space that
+// uploads take.
+func (h *server) room() bool {
+	free, _, err := space(h.c.data)
+	return err == nil && free >= h.need
 }
 
 func (h *server) allow(w http.ResponseWriter, r *http.Request, ref string) *claims {

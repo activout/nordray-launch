@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const notRecorded = "the release runs, but a restart of the pod will not use it"
+
 type result struct {
 	OK      bool   `json:"ok"`
 	Release string `json:"release"`
@@ -27,6 +29,7 @@ type supervisor struct {
 	health   *http.Client
 	stopped  func() // Called when the app has stopped, to drop connections to it.
 
+	begun  chan struct{}   // Closed when the app has started for the first time.
 	life   context.Context // Ends when this process is to stop.
 	fatal  chan error      // The app is gone and cannot be brought back.
 	retry  time.Duration   // Between attempts to bring an app back.
@@ -40,7 +43,7 @@ type supervisor struct {
 
 func newSupervisor(c *config, life context.Context) *supervisor {
 	return &supervisor{
-		c: c, releases: releases{c}, gate: newGate(), life: life, stopped: func() {},
+		c: c, releases: releases{c}, gate: newGate(), begun: make(chan struct{}), life: life, stopped: func() {},
 		fatal: make(chan error, 1), retry: 5 * time.Second,
 		health: &http.Client{
 			Timeout:       2 * time.Second,
@@ -89,15 +92,36 @@ func (s *supervisor) begin() error {
 	}
 	s.setRunning(release)
 	log.Printf("running release %s", name(release))
+	close(s.begun)
 	s.gate.open()
 	return nil
 }
 
+// awaitBegin waits for begin, which cleans the volume and settles which release runs.
+func (s *supervisor) awaitBegin() error {
+	select {
+	case <-s.begun:
+		return nil
+	case <-s.life.Done():
+		return errors.New("shutting down")
+	}
+}
+
 // deploy unpacks an upload and replaces the running app with it. If it does not start, the previous one is put back.
 func (s *supervisor) deploy(release string, body io.Reader) result {
+	if err := s.awaitBegin(); err != nil {
+		return s.refuse("not started", err)
+	}
 	s.upload.Lock()
 	defer s.upload.Unlock()
-	previous := s.running() // Only a deploy changes it.
+	previous := s.running()                           // Only a deploy changes it.
+	s.releases.prune(previous, s.releases.recorded()) // What an interrupted upload left takes space.
+	if previous != "" && s.releases.recorded() != previous {
+		// The volume was full when it was uploaded.
+		if err := s.releases.keep(previous); err != nil {
+			return s.refuse(notRecorded, err)
+		}
+	}
 	if release == previous {
 		return result{OK: true, Release: release}
 	}
@@ -114,9 +138,9 @@ func (s *supervisor) deploy(release string, body io.Reader) result {
 	// From here the swap runs to its end even if the caller gives up.
 	r := s.replace(release)
 	if r.OK {
-		if err := s.releases.keep(release, previous); err != nil {
+		if err := s.releases.keep(release); err != nil {
 			log.Printf("release %s runs but could not be recorded: %v", release, err)
-			r.OK, r.Error = false, "the release runs, but a restart of the pod will not use it: "+err.Error()
+			r.OK, r.Error = false, notRecorded+": "+err.Error()
 		}
 		s.gate.open()
 		return r
@@ -128,6 +152,9 @@ func (s *supervisor) deploy(release string, body io.Reader) result {
 
 // restart starts the running release again, so that it reads its configuration and secrets anew.
 func (s *supervisor) restart() result {
+	if err := s.awaitBegin(); err != nil {
+		return s.refuse("not started", err)
+	}
 	s.change.Lock()
 	defer s.change.Unlock()
 	if err := s.check(); err != nil {

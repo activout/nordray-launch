@@ -95,3 +95,16 @@ start -e "LAUNCH_HASH=$(check "$app" hash | cut -d= -f2)"
 expect "sees that there is no volume" "$(curl -s "$app/_launch/version")" '"volume":false'
 expect "needs an image without a volume" "$(check "$app" kind)" kind=image
 expect "refuses uploads without one" "$(upload "$a" example/app)" "deploy an image"
+
+# 110 MB, of which 100 are kept for the app: the example fits, 20 MB more does not.
+start --tmpfs /data:size=110m,mode=1777 -e "LAUNCH_HASH=$(check "$app" hash | cut -d= -f2)"
+expect "uploads to a small volume" "$(upload "$a" example/app)" '"ok":true'
+cp -R example/app "$work/large" && head -c 20000000 /dev/urandom > "$work/large/large"
+expect "refuses a release that would fill it" "$(upload "$b" "$work/large")" "the volume is too full"
+expect "leaves nothing of it" "$(docker exec "$id" ls /data/releases | tr '\n' ' ')" "$a current "
+expect "needs no image while there is room" "$(check "$app" kind)" kind=release
+docker exec "$id" sh -c 'head -c 20000000 /dev/zero > /data/fill'
+expect "needs an image when there is none" "$(check "$app" kind)" kind=image
+docker exec "$id" sh -c 'cat /dev/zero > /data/fill' 2> /dev/null || true
+expect "answers on a full volume" "$(curl -s "$app/healthz")" "ok $a"
+expect "restarts on a full volume" "$(post restart "$a")" '"ok":true'
