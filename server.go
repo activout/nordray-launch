@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httputil"
@@ -57,7 +58,11 @@ func (h *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "the token names no commit", http.StatusBadRequest)
 				return
 			}
-			finish(w, h.s.deploy(who.SHA, http.MaxBytesReader(w, r.Body, h.c.maxBytes)))
+			body := http.MaxBytesReader(w, r.Body, h.c.maxBytes)
+			result := h.s.deploy(who.SHA, body)
+			// A proxy may answer 502 instead of passing on a reply that comes before it has sent the whole upload.
+			io.Copy(io.Discard, body)
+			finish(w, result)
 		}
 	case "/_launch/restart":
 		if h.allow(w, r, h.c.restartRef) != nil {

@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -354,6 +355,32 @@ func TestAFullVolumeKeepsRoomForTheApp(t *testing.T) {
 	if v := l.get(t, "/_launch/version"); !strings.Contains(v, `"room":false`) {
 		t.Error(v)
 	}
+}
+
+func TestTheWholeUploadIsReadBeforeTheAnswer(t *testing.T) {
+	l := launch(t)
+	l.c.minFree = 1 << 60
+	body := &counted{Reader: io.MultiReader(bytes.NewReader(pack("app")), io.LimitReader(rand.Reader, 20_000_000))}
+	r, _ := http.NewRequest("POST", l.URL+"/_launch/release", body)
+	r.Header.Set("Authorization", "Bearer "+l.sign(token{}, l.key))
+	response, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	want(t, "status", response.StatusCode, 500)
+	want(t, "read", body.n.Load() > 20_000_000, true)
+}
+
+type counted struct {
+	io.Reader
+	n atomic.Int64
+}
+
+func (c *counted) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.n.Add(int64(n))
+	return n, err
 }
 
 func TestAReleaseThatCouldNotBeRecordedIsRecordedLater(t *testing.T) {
