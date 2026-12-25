@@ -142,7 +142,8 @@ An upload that would leave less than `LAUNCH_MIN_FREE` is refused, and the app k
 when it can, and then answers `image`: a new image removes the uploads from the volume. That does not help an app whose own
 data fills the volume, so make room:
 
-1. **Extend the volume**, if the platform can do that while the app runs. Nothing else has to change.
+1. **Extend the volume.** Nothing else has to change, and the last upload still runs afterwards. On Magic Containers this
+   restarted the container when we tried it, with just under 20 seconds of downtime.
 2. **Or add a volume for the releases** and point `LAUNCH_DATA` at it. Deploy a new image in the same change: the uploads on
    the old volume are no longer found, so the container starts the release in its image, which may be much older. Remove
    `releases` from the old volume afterwards.
