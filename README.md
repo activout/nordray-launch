@@ -60,7 +60,7 @@ commit of the running release. A complete example is in [example](example).
 | `LAUNCH_CHECK` | | A command that must succeed before the app is stopped, split at spaces |
 | `LAUNCH_HASH` | `dev` | Set by CI when it builds the image: identifies everything in it but the app |
 | `LAUNCH_IMAGE` | `SOURCE_VERSION` | Identifies the image |
-| `LAUNCH_ISSUER` | | The CI system's OIDC issuer, e.g. `https://token.actions.githubusercontent.com` |
+| `LAUNCH_ISSUER` | | The CI system's OIDC issuer, over https, e.g. `https://token.actions.githubusercontent.com` |
 | `LAUNCH_AUDIENCE` | | The app's public URL |
 | `LAUNCH_REPOSITORY` | | The repository whose jobs may deploy, e.g. `my-org/my-app` |
 | `LAUNCH_REF` | | The git ref they must run on, e.g. `refs/heads/main`, or a prefix: `refs/tags/v*` |
@@ -134,6 +134,9 @@ only tags may deploy: a restart runs no new code.
 - **Disk:** the running release stays on the volume, and a second one while it is being uploaded.
 - **Several volumes:** only the one that holds `LAUNCH_DATA` matters here. The app can use the others as it likes.
 - An app that dies ends the container, so that the platform restarts it as usual.
+- **Client addresses:** the app gets `Forwarded`, `X-Forwarded-*` and `X-Real-IP` exactly as they arrive, on a connection from
+  `127.0.0.1`, which some frameworks trust by default. Trust these headers in the app only if the proxy in front of the
+  container replaces or removes what visitors send in them.
 - Request URLs are never logged.
 
 ### When the volume is full
