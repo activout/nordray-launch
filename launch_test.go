@@ -401,6 +401,45 @@ func TestAReleaseThatCouldNotBeRecordedIsRecordedLater(t *testing.T) {
 	want(t, "starts", l.startCount(), 3)
 }
 
+func TestUploadsAndRestartsWaitForTheFirstStart(t *testing.T) {
+	l := launch(t)
+	l.upload(t, sha("a"), "app")
+	l.end()
+	life, cancel := context.WithCancel(context.Background())
+	s := newSupervisor(l.c, life)
+	defer func() { cancel(); s.end() }()
+	results := make(chan result, 2)
+	go func() { results <- s.deploy(sha("b"), bytes.NewReader(pack("app", "broken"))) }()
+	go func() { results <- s.restart() }()
+	time.Sleep(200 * time.Millisecond)
+	want(t, "finished early", len(results), 0)
+	if _, err := os.Stat(s.releases.path(sha("b")) + ".tmp"); err == nil {
+		t.Error("unpacked before the start")
+	}
+	if err := s.begin(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // The restart succeeds, and the broken release gives way to the one that ran before.
+		want(t, "release", (<-results).Release, sha("a"))
+	}
+	want(t, "running", s.running(), sha("a"))
+}
+
+func TestUploadsDoNotWaitForAStartThatNeverComes(t *testing.T) {
+	life, cancel := context.WithCancel(context.Background())
+	s := newSupervisor(&config{}, life)
+	cancel()
+	want(t, "deploy", s.deploy(sha("a"), nil).OK, false)
+	want(t, "restart", s.restart().OK, false)
+}
+
+func TestFootprint(t *testing.T) {
+	want(t, "empty", footprint("a", 0, 4096), int64(4096))
+	want(t, "one byte", footprint("a", 1, 4096), int64(2*4096))
+	want(t, "a full block", footprint("a", 4096, 4096), int64(2*4096))
+	want(t, "in directories", footprint("a/b/c", 4097, 4096), int64(5*4096))
+}
+
 func TestInterruptedUploadsAreRemoved(t *testing.T) {
 	l := launch(t)
 	left := filepath.Join(l.c.data, "releases", sha("c")+".tmp")

@@ -81,7 +81,7 @@ func (h *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // room tells whether a release is likely to fit on the volume. If not, CI deploys an image, which frees the space that
 // uploads take.
 func (h *server) room() bool {
-	free, err := freeBytes(h.c.data)
+	free, _, err := space(h.c.data)
 	return err == nil && free >= h.need
 }
 

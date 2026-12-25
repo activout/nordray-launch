@@ -29,6 +29,7 @@ type supervisor struct {
 	health   *http.Client
 	stopped  func() // Called when the app has stopped, to drop connections to it.
 
+	begun  chan struct{}   // Closed when the app has started for the first time.
 	life   context.Context // Ends when this process is to stop.
 	fatal  chan error      // The app is gone and cannot be brought back.
 	retry  time.Duration   // Between attempts to bring an app back.
@@ -42,7 +43,7 @@ type supervisor struct {
 
 func newSupervisor(c *config, life context.Context) *supervisor {
 	return &supervisor{
-		c: c, releases: releases{c}, gate: newGate(), life: life, stopped: func() {},
+		c: c, releases: releases{c}, gate: newGate(), begun: make(chan struct{}), life: life, stopped: func() {},
 		fatal: make(chan error, 1), retry: 5 * time.Second,
 		health: &http.Client{
 			Timeout:       2 * time.Second,
@@ -91,12 +92,26 @@ func (s *supervisor) begin() error {
 	}
 	s.setRunning(release)
 	log.Printf("running release %s", name(release))
+	close(s.begun)
 	s.gate.open()
 	return nil
 }
 
+// awaitBegin waits for begin, which cleans the volume and settles which release runs.
+func (s *supervisor) awaitBegin() error {
+	select {
+	case <-s.begun:
+		return nil
+	case <-s.life.Done():
+		return errors.New("shutting down")
+	}
+}
+
 // deploy unpacks an upload and replaces the running app with it. If it does not start, the previous one is put back.
 func (s *supervisor) deploy(release string, body io.Reader) result {
+	if err := s.awaitBegin(); err != nil {
+		return s.refuse("not started", err)
+	}
 	s.upload.Lock()
 	defer s.upload.Unlock()
 	previous := s.running()                           // Only a deploy changes it.
@@ -137,6 +152,9 @@ func (s *supervisor) deploy(release string, body io.Reader) result {
 
 // restart starts the running release again, so that it reads its configuration and secrets anew.
 func (s *supervisor) restart() result {
+	if err := s.awaitBegin(); err != nil {
+		return s.refuse("not started", err)
+	}
 	s.change.Lock()
 	defer s.change.Unlock()
 	if err := s.check(); err != nil {

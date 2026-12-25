@@ -124,6 +124,12 @@ func untar(dir string, body io.Reader, maxBytes, minFree int64) error {
 		if name == "." {
 			continue
 		}
+		if free, block, err := space(dir); err != nil {
+			return err
+		} else if free-footprint(name, h.Size, block) < minFree {
+			return fmt.Errorf("the volume is too full: %d MB free, of which LAUNCH_MIN_FREE keeps %d MB for the app",
+				free/1_000_000, minFree/1_000_000)
+		}
 		if err := root.MkdirAll(path.Dir(name), 0o755); err != nil {
 			return err
 		}
@@ -138,12 +144,6 @@ func untar(dir string, body io.Reader, maxBytes, minFree int64) error {
 			if maxBytes -= h.Size; maxBytes < 0 {
 				return errors.New("the unpacked release is larger than LAUNCH_MAX_BYTES")
 			}
-			if free, err := freeBytes(dir); err != nil {
-				return err
-			} else if free-h.Size < minFree {
-				return fmt.Errorf("the volume is too full: %d MB free, of which LAUNCH_MIN_FREE keeps %d MB for the app",
-					free/1_000_000, minFree/1_000_000)
-			}
 			err = writeFile(root, name, h.FileInfo().Mode().Perm()|0o600, archive)
 		default:
 			err = fmt.Errorf("unsupported entry type %q for %s", h.Typeflag, name)
@@ -152,6 +152,12 @@ func untar(dir string, body io.Reader, maxBytes, minFree int64) error {
 			return err
 		}
 	}
+}
+
+// footprint is about the most that an entry takes on the volume: whole blocks for its content, and one each for itself
+// and the directories above it, which may be new.
+func footprint(name string, size, block int64) int64 {
+	return ((size+block-1)/block + 1 + int64(strings.Count(name, "/"))) * block
 }
 
 func writeFile(root *os.Root, name string, mode fs.FileMode, content io.Reader) error {
