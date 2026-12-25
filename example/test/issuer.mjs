@@ -2,7 +2,7 @@
 import { createServer } from "node:http";
 import { generateKeyPairSync, sign } from "node:crypto";
 
-const issuer = "http://issuer:9000";
+const issuer = "http://localhost:9000";
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 

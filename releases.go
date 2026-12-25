@@ -33,20 +33,31 @@ func (r releases) path(release string) string {
 	return filepath.Join(r.root(), release)
 }
 
-// current is the uploaded release to run. An image other than the one it was uploaded to wins, and the uploads are
-// then removed.
-func (r releases) current() string {
+// recorded is the release that the marker names, if it was uploaded to this image.
+func (r releases) recorded() string {
 	text, err := os.ReadFile(r.marker())
 	if err != nil {
 		return ""
 	}
 	release, image, _ := strings.Cut(string(text), "\n")
-	if image == r.c.image && isCommit(release) && r.complete(r.path(release)) == nil {
-		return release
+	if image != r.c.image || !isCommit(release) {
+		return ""
 	}
-	os.Remove(r.marker())
-	r.prune()
-	return ""
+	return release
+}
+
+// current is the uploaded release to run. An image other than the one it was uploaded to wins. Whatever else is left,
+// also of an upload that was interrupted, is removed.
+func (r releases) current() string {
+	release := r.recorded()
+	if release != "" && r.complete(r.path(release)) != nil {
+		release = ""
+	}
+	if release == "" {
+		os.Remove(r.marker())
+	}
+	r.prune(release)
+	return release
 }
 
 func (r releases) complete(dir string) error {
@@ -71,7 +82,7 @@ func (r releases) extract(release string, body io.Reader) (err error) {
 			os.RemoveAll(temporary)
 		}
 	}()
-	if err := untar(temporary, body, r.c.maxBytes); err != nil {
+	if err := untar(temporary, body, r.c.maxBytes, r.c.minFree); err != nil {
 		return err
 	}
 	if err := r.complete(temporary); err != nil {
@@ -83,8 +94,9 @@ func (r releases) extract(release string, body io.Reader) (err error) {
 	return os.Rename(temporary, r.path(release))
 }
 
-// untar writes through os.Root, so no name or link in the archive reaches outside dir.
-func untar(dir string, body io.Reader, maxBytes int64) error {
+// untar writes through os.Root, so no name or link in the archive reaches outside dir. It stops while minFree bytes are
+// left on the volume: the running app writes there too.
+func untar(dir string, body io.Reader, maxBytes, minFree int64) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -112,6 +124,12 @@ func untar(dir string, body io.Reader, maxBytes int64) error {
 		if name == "." {
 			continue
 		}
+		if free, block, err := space(dir); err != nil {
+			return err
+		} else if free-footprint(name, h.Size, block) < minFree {
+			return fmt.Errorf("the volume is too full: %d MB free, of which LAUNCH_MIN_FREE keeps %d MB for the app",
+				free/1_000_000, minFree/1_000_000)
+		}
 		if err := root.MkdirAll(path.Dir(name), 0o755); err != nil {
 			return err
 		}
@@ -136,6 +154,12 @@ func untar(dir string, body io.Reader, maxBytes int64) error {
 	}
 }
 
+// footprint is about the most that an entry takes on the volume: whole blocks for its content, and one each for itself
+// and the directories above it, which may be new.
+func footprint(name string, size, block int64) int64 {
+	return ((size+block-1)/block + 1 + int64(strings.Count(name, "/"))) * block
+}
+
 func writeFile(root *os.Root, name string, mode fs.FileMode, content io.Reader) error {
 	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
@@ -148,16 +172,17 @@ func writeFile(root *os.Root, name string, mode fs.FileMode, content io.Reader) 
 	return f.Close()
 }
 
-// keep makes release current and removes all but it and the one before.
-func (r releases) keep(release, previous string) error {
+// keep records release as the one to run and removes the others.
+func (r releases) keep(release string) error {
 	temporary := r.marker() + ".tmp"
 	if err := os.WriteFile(temporary, []byte(release+"\n"+r.c.image), 0o644); err != nil {
+		os.Remove(temporary)
 		return err
 	}
 	if err := os.Rename(temporary, r.marker()); err != nil {
 		return err
 	}
-	r.prune(release, previous)
+	r.prune(release)
 	return nil
 }
 

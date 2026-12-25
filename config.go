@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,6 +25,7 @@ type config struct {
 
 	startTimeout, drainTimeout, stopTimeout time.Duration
 	maxBytes                                int64
+	minFree                                 int64 // Left on the volume for the app while a release is unpacked.
 
 	check   []string // Must succeed before the running app is stopped.
 	command []string // Starts the app, in the release's directory.
@@ -81,6 +83,7 @@ func readConfig(getenv func(string) string, command []string) (*config, error) {
 		drainTimeout: duration("DRAIN_TIMEOUT", 3*time.Second),
 		stopTimeout:  duration("STOP_TIMEOUT", 15*time.Second),
 		maxBytes:     number("MAX_BYTES", 300_000_000),
+		minFree:      number("MIN_FREE", 100_000_000),
 		check:        strings.Fields(text("CHECK", "")),
 		command:      command,
 	}
@@ -96,6 +99,9 @@ func readConfig(getenv func(string) string, command []string) (*config, error) {
 	}
 	if !strings.HasPrefix(c.healthPath, "/") {
 		return nil, fmt.Errorf("LAUNCH_HEALTH_PATH must start with /")
+	}
+	if u, err := url.Parse(c.issuer); c.issuer != "" && (err != nil || !isSecure(u) || strings.ContainsAny(c.issuer, "?#")) {
+		return nil, fmt.Errorf("LAUNCH_ISSUER must be an https URL without a query or fragment")
 	}
 	if !filepath.IsAbs(c.bundled) || !filepath.IsAbs(c.data) {
 		return nil, fmt.Errorf("LAUNCH_BUNDLED and LAUNCH_DATA must be absolute paths")

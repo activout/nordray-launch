@@ -2,6 +2,14 @@
 # The steps of action.yml.
 set -euo pipefail
 url=${INPUT_URL%/}
+# Only an origin, so that curl cannot be made to read a file or another path, or send the token to several hosts: it
+# expands [0-9] and {a,b}. Over http, others on the network could replace the release. The value is not printed: it could
+# hold workflow commands.
+if ! [[ $url =~ ^https://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?$ || $url =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?$ ]]; then
+  echo "::error::url must be https://<host>, without a path (http only for localhost)"
+  exit 1
+fi
+protocol="=${url%%:*}"
 
 check() {
   local base="" hash version kind=image
@@ -13,8 +21,15 @@ check() {
   # sha256sum fails when a file is missing, and names each file next to its own hash.
   hash=$(sha256sum -- "${files[@]}")
   hash=$(printf '%s\n%s\n' "$base" "$hash" | sha256sum | cut -c1-16)
-  version=$(curl -fsS -m 10 --retry 2 "$url/_launch/version" || true)
-  if jq -e --arg hash "$hash" '.hash == $hash and .volume' <<< "$version" > /dev/null 2>&1; then kind=release; fi
+  version=$(curl -fsS --proto "$protocol" -m 10 --retry 2 "$url/_launch/version" || true)
+  # Compared as text: with no input, older versions of jq -e report success.
+  if [ "$(jq -r --arg hash "$hash" '.hash == $hash and .volume' <<< "$version" 2> /dev/null)" = true ]; then
+    kind=release
+    if [ "$(jq -r .room <<< "$version")" = false ]; then
+      kind=image
+      echo "::warning::The volume is too full for a release, so an image is deployed, with downtime. Extend the volume."
+    fi
+  fi
   echo "Running: ${version:-no answer}"
   echo "This commit: $hash, so deploy: $kind"
   { echo "hash=$hash"; echo "kind=$kind"; } >> "$GITHUB_OUTPUT"
@@ -30,7 +45,7 @@ post() {
     "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
   echo "::add-mask::$token"
   # The token goes through a file descriptor rather than the arguments, which other processes can read.
-  curl -sS --fail-with-body -m 300 -X POST -H @<(printf 'Authorization: Bearer %s\n' "$token") "$@"
+  curl -sS --proto "$protocol" --fail-with-body -m 300 -X POST -H @<(printf 'Authorization: Bearer %s\n' "$token") "$@"
 }
 
 case $INPUT_STEP in

@@ -12,7 +12,7 @@ inputs:
       running release, so that it reads its secrets anew.
     required: true
   url:
-    description: The app's public URL. It is also the token's audience, so it must be the app's LAUNCH_AUDIENCE.
+    description: The app's public URL, https://<host>. It is also the token's audience, so it must be the app's LAUNCH_AUDIENCE.
     required: true
   files:
     description: "For check: the files, apart from the app, that the image is built from. Whitespace-separated."
