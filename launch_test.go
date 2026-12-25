@@ -296,9 +296,9 @@ func TestNoRequestFailsDuringSwapsAndFailuresAreRolledBack(t *testing.T) {
 	close(stop)
 	clients.Wait()
 
-	// The current one and the one before it are kept, the failed ones are not.
+	// Only the current one is kept.
 	found, _ := filepath.Glob(filepath.Join(l.c.data, "releases", "*"))
-	want(t, "files", len(found), 3)
+	want(t, "files", len(found), 2)
 }
 
 func TestAnUploadThatCannotRunLeavesTheAppAlone(t *testing.T) {
@@ -335,10 +335,67 @@ func TestTooLarge(t *testing.T) {
 	want(t, "large", status, 500)
 }
 
+func TestAFullVolumeKeepsRoomForTheApp(t *testing.T) {
+	l := launch(t)
+	l.c.minFree = 1 << 60
+	status, body := l.upload(t, sha("a"), "app")
+	want(t, "status", status, 500)
+	if !strings.Contains(body, "the volume is too full") {
+		t.Error(body)
+	}
+	want(t, "starts", l.startCount(), 1)
+	found, _ := filepath.Glob(filepath.Join(l.c.data, "releases", "*"))
+	want(t, "files left", len(found), 0)
+
+	if v := l.get(t, "/_launch/version"); !strings.Contains(v, `"room":true`) {
+		t.Error(v)
+	}
+	l.h.need = 1 << 60
+	if v := l.get(t, "/_launch/version"); !strings.Contains(v, `"room":false`) {
+		t.Error(v)
+	}
+}
+
+func TestAReleaseThatCouldNotBeRecordedIsRecordedLater(t *testing.T) {
+	l := launch(t)
+	l.upload(t, sha("a"), "app")
+	inTheWay := l.s.releases.marker() + ".tmp"
+	os.MkdirAll(filepath.Join(inTheWay, "x"), 0o755)
+	for range 2 { // It runs after the first, but asking again is no success either.
+		status, body := l.upload(t, sha("b"), "app")
+		want(t, body, status, 500)
+		want(t, "running", l.get(t, "/healthz"), "ok "+sha("b"))
+		want(t, "recorded", l.s.releases.recorded(), sha("a"))
+	}
+	os.RemoveAll(inTheWay)
+	status, _ := l.upload(t, sha("b"), "app")
+	want(t, "status", status, 200)
+	want(t, "recorded", l.s.releases.recorded(), sha("b"))
+	want(t, "starts", l.startCount(), 3)
+}
+
+func TestInterruptedUploadsAreRemoved(t *testing.T) {
+	l := launch(t)
+	left := filepath.Join(l.c.data, "releases", sha("c")+".tmp")
+	os.MkdirAll(left, 0o755)
+	l.upload(t, sha("a"), "other") // Refused, but it cleans up first.
+	if _, err := os.Stat(left); err == nil {
+		t.Error("left before an upload")
+	}
+	l.upload(t, sha("a"), "app")
+	os.MkdirAll(left, 0o755)
+	l.end()
+	again := launch(t, func(c *config) { c.data = l.c.data })
+	want(t, "running", again.get(t, "/healthz"), "ok "+sha("a"))
+	if _, err := os.Stat(left); err == nil {
+		t.Error("left at start-up")
+	}
+}
+
 func TestLinksAndModesAreKept(t *testing.T) {
 	dir := t.TempDir()
 	body := archive(tar.Header{Name: "a/run", Typeflag: tar.TypeReg}, tar.Header{Name: "b", Linkname: "a", Typeflag: tar.TypeSymlink})
-	if err := untar(dir, bytes.NewReader(body), 100); err != nil {
+	if err := untar(dir, bytes.NewReader(body), 100, 0); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(dir, "b/run"))

@@ -69,6 +69,7 @@ commit of the running release. A complete example is in [example](example).
 | `LAUNCH_DRAIN_TIMEOUT` | `3s` | For running requests to finish before the app is told to stop |
 | `LAUNCH_STOP_TIMEOUT` | `15s` | From SIGTERM until the app is killed. Give the app a shorter limit of its own |
 | `LAUNCH_MAX_BYTES` | `300000000` | The size of a release, both packed and unpacked |
+| `LAUNCH_MIN_FREE` | `100000000` | Bytes to leave free on the volume for the app. An upload that needs them is refused |
 
 Uploads are refused until issuer, audience, repository and ref are all set.
 
@@ -102,8 +103,8 @@ The action works in GitHub Actions and Forgejo Actions. The job proves who it is
     # Push it and move the container to it, as without nordray-launch.
 ```
 
-`check` compares a hash of `files` and `base-image` with the running container's. If they differ, or if there is no volume,
-the job deploys a new image, with the platform's own downtime. List every file, apart from the app, that ends up in the image or
+`check` compares a hash of `files` and `base-image` with the running container's. If they differ, or if there is no volume
+or no room on it, the job deploys a new image, with the platform's own downtime. List every file, apart from the app, that ends up in the image or
 decides how it is built. `upload` fails the job if the release did not start.
 
 ## Secrets
@@ -130,11 +131,24 @@ only tags may deploy: a restart runs no new code.
   on the changed one.
 - **A new image wins** over releases uploaded to the one before. When the container restarts with the same image, the last upload
   runs.
-- **Disk:** the running release and the one before it stay on the volume, and a third while it is being uploaded.
+- **Disk:** the running release stays on the volume, and a second one while it is being uploaded.
+- **Several volumes:** only the one that holds `LAUNCH_DATA` matters here. The app can use the others as it likes.
 - An app that dies ends the container, so that the platform restarts it as usual.
 - Request URLs are never logged.
 
-`GET /_launch/version` is public and shows the hash, the running release and whether there is a volume.
+### When the volume is full
+
+An upload that would leave less than `LAUNCH_MIN_FREE` is refused, and the app keeps running. `check` sees it beforehand
+when it can, and then answers `image`: a new image removes the uploads from the volume. That does not help an app whose own
+data fills the volume, so make room:
+
+1. **Extend the volume**, if the platform can do that while the app runs. Nothing else has to change.
+2. **Or add a volume for the releases** and point `LAUNCH_DATA` at it. Deploy a new image in the same change: the uploads on
+   the old volume are no longer found, so the container starts the release in its image, which may be much older. Remove
+   `releases` from the old volume afterwards.
+
+`GET /_launch/version` is public and shows the hash, the running release, and whether there is a volume
+and room for a release on it.
 `POST /_launch/release` and `POST /_launch/restart` need the token. All other requests go to the app unchanged.
 
 ## Build and test

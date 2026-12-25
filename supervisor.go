@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const notRecorded = "the release runs, but a restart of the pod will not use it"
+
 type result struct {
 	OK      bool   `json:"ok"`
 	Release string `json:"release"`
@@ -97,7 +99,14 @@ func (s *supervisor) begin() error {
 func (s *supervisor) deploy(release string, body io.Reader) result {
 	s.upload.Lock()
 	defer s.upload.Unlock()
-	previous := s.running() // Only a deploy changes it.
+	previous := s.running()                           // Only a deploy changes it.
+	s.releases.prune(previous, s.releases.recorded()) // What an interrupted upload left takes space.
+	if previous != "" && s.releases.recorded() != previous {
+		// The volume was full when it was uploaded.
+		if err := s.releases.keep(previous); err != nil {
+			return s.refuse(notRecorded, err)
+		}
+	}
 	if release == previous {
 		return result{OK: true, Release: release}
 	}
@@ -114,9 +123,9 @@ func (s *supervisor) deploy(release string, body io.Reader) result {
 	// From here the swap runs to its end even if the caller gives up.
 	r := s.replace(release)
 	if r.OK {
-		if err := s.releases.keep(release, previous); err != nil {
+		if err := s.releases.keep(release); err != nil {
 			log.Printf("release %s runs but could not be recorded: %v", release, err)
-			r.OK, r.Error = false, "the release runs, but a restart of the pod will not use it: "+err.Error()
+			r.OK, r.Error = false, notRecorded+": "+err.Error()
 		}
 		s.gate.open()
 		return r

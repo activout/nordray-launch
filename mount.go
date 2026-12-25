@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // hasVolume tells whether dir is on a mounted volume.
@@ -34,4 +36,26 @@ func mounted(mountinfo io.Reader, dir string) bool {
 		}
 	}
 	return false
+}
+
+// freeBytes is what an ordinary user can still write to the file system of dir.
+func freeBytes(dir string) (int64, error) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(dir, &stat); err != nil {
+		return 0, err
+	}
+	return int64(stat.Bavail) * int64(stat.Bsize), nil
+}
+
+// size is the total size of the files below dir.
+func size(dir string) (total int64) {
+	filepath.WalkDir(dir, func(_ string, e fs.DirEntry, err error) error {
+		if err == nil && e.Type().IsRegular() {
+			if info, err := e.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total
 }
