@@ -100,8 +100,8 @@ func readConfig(getenv func(string) string, command []string) (*config, error) {
 	if !strings.HasPrefix(c.healthPath, "/") {
 		return nil, fmt.Errorf("LAUNCH_HEALTH_PATH must start with /")
 	}
-	if u, err := url.Parse(c.issuer); c.issuer != "" && (err != nil || !isSecure(u)) {
-		return nil, fmt.Errorf("LAUNCH_ISSUER must be an https URL")
+	if u, err := url.Parse(c.issuer); c.issuer != "" && (err != nil || !isSecure(u) || strings.ContainsAny(c.issuer, "?#")) {
+		return nil, fmt.Errorf("LAUNCH_ISSUER must be an https URL without a query or fragment")
 	}
 	if !filepath.IsAbs(c.bundled) || !filepath.IsAbs(c.data) {
 		return nil, fmt.Errorf("LAUNCH_BUNDLED and LAUNCH_DATA must be absolute paths")

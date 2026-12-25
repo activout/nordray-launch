@@ -88,7 +88,8 @@ func TestIssuerMustBeSecure(t *testing.T) {
 	for issuer, ok := range map[string]bool{
 		"": true, "https://ci.test": true, "https://ci.test/api/actions": true, "http://localhost:9000": true,
 		"http://127.0.0.1:9000": true, "http://[::1]:9000": true, "http://ci.test": false, "http://localhost.ci.test": false,
-		"http://127.0.0.1.ci.test": false, "http://localhost@ci.test": false, "ci.test": false, "https://": false, "file:///x": false,
+		"http://127.0.0.1.ci.test": false, "http://localhost@ci.test": false, "ci.test": false, "https://": false,
+		"https://ci.test?x=1": false, "https://ci.test/#x": false, "https://ci.test?": false, "file:///x": false,
 	} {
 		_, err := readConfig(func(name string) string {
 			if name == "LAUNCH_ISSUER" {
