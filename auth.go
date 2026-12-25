@@ -19,9 +19,10 @@ type claims struct {
 
 // gatekeeper checks the OIDC token of a CI job.
 type gatekeeper struct {
-	c        *config
-	mu       sync.Mutex
-	verifier *oidc.IDTokenVerifier
+	c         *config
+	transport issuerTransport
+	mu        sync.Mutex
+	verifier  *oidc.IDTokenVerifier
 }
 
 var errForbidden = errors.New("this repository or ref may not do this")
@@ -59,7 +60,9 @@ func (g *gatekeeper) get() (*oidc.IDTokenVerifier, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.verifier == nil {
-		ctx := oidc.ClientContext(context.Background(), &http.Client{Timeout: 10 * time.Second})
+		ctx := oidc.ClientContext(context.Background(), &http.Client{
+			Timeout: 10 * time.Second, Transport: &g.transport,
+		})
 		provider, err := oidc.NewProvider(ctx, g.c.issuer)
 		if err != nil {
 			return nil, err
