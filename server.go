@@ -12,12 +12,13 @@ import (
 )
 
 type server struct {
-	c      *config
-	s      *supervisor
-	auth   *gatekeeper
-	volume bool
-	need   int64 // Free space for a release like the one in the image.
-	proxy  http.Handler
+	c       *config
+	s       *supervisor
+	auth    *gatekeeper
+	volume  bool
+	need    int64 // Free space for a release like the one in the image.
+	proxy   http.Handler
+	deploys deploys
 }
 
 func newServer(c *config, s *supervisor, volume bool) *server {
@@ -65,15 +66,21 @@ func (h *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			body := http.MaxBytesReader(w, r.Body, h.c.maxBytes)
-			result := h.s.deploy(who.SHA, body)
+			swap, refused := h.s.receive(who.SHA, body)
 			// A proxy may answer 502 instead of passing on a reply that comes before it has sent the whole upload.
 			io.Copy(io.Discard, body)
-			finish(w, result)
+			if swap == nil {
+				reply(w, http.StatusInternalServerError, refused)
+				return
+			}
+			h.deploys.begin(w, swap)
 		}
 	case "/_launch/restart":
 		if h.allow(w, r, h.c.restartRef) != nil {
-			finish(w, h.s.restart())
+			h.deploys.begin(w, h.s.restart)
 		}
+	case "/_launch/status":
+		h.deploys.status(w, r)
 	default:
 		if h.s.gate.enter(r.Context()) != nil {
 			return
@@ -97,6 +104,11 @@ func (h *server) allow(w http.ResponseWriter, r *http.Request, ref string) *clai
 		http.Error(w, "use POST", http.StatusMethodNotAllowed)
 		return nil
 	}
+	if r.Header.Get("Prefer") != "respond-async" {
+		// The action of v0.1.0 would take the early answer for a successful deploy.
+		http.Error(w, "use the action of the same version as the launcher (Prefer: respond-async is missing)", http.StatusBadRequest)
+		return nil
+	}
 	who, err := h.auth.verify(r.Context(), r.Header.Get("Authorization"), ref)
 	switch {
 	case errors.Is(err, errForbidden):
@@ -112,14 +124,6 @@ func (h *server) allow(w http.ResponseWriter, r *http.Request, ref string) *clai
 		return nil
 	}
 	return who
-}
-
-func finish(w http.ResponseWriter, r result) {
-	status := http.StatusOK
-	if !r.OK {
-		status = http.StatusInternalServerError
-	}
-	reply(w, status, r)
 }
 
 func reply(w http.ResponseWriter, status int, body any) {

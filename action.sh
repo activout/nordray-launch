@@ -45,39 +45,47 @@ get_token() {
   echo "::add-mask::$token"
 }
 
-post() {
-  # The token goes through a file descriptor rather than the arguments, which other processes can read.
-  curl -sS --proto "$protocol" -m 300 -X POST -H @<(printf 'Authorization: Bearer %s\n' "$token") "$@"
+# The tokens go through a file descriptor rather than the arguments, which other processes can read.
+call() { # token, other curl options. Prints the answer and then, on a line of its own, the status.
+  curl -sS --proto "$protocol" -H @<(printf 'Authorization: Bearer %s\n' "$1") -w '\n%{http_code}' "${@:2}"
 }
 
-# A proxy may stop waiting for the answer before the release has started. The launcher goes on, and then tells what runs.
-upload() {
-  local answer status release running deadline
-  answer=$(mktemp)
-  # A lost connection is no answer, whatever status curl has seen before it, such as 100.
-  status=$(post -o "$answer" -w '%{http_code}' -H 'Content-Type: application/gzip' --data-binary "@$1" "$url/_launch/release") ||
-    status=lost
-  cat "$answer"
-  echo
-  rm -f "$answer"
-  case $status in
-    200) return ;;
-    lost | 502 | 503 | 504 | 52?) ;;
-    *) echo "::error::The release was not deployed (HTTP $status)"; return 1 ;;
-  esac
-  # The launcher names a release by the commit in the token.
-  release=$(jq -rR 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .sha // empty' <<< "$token")
-  echo "No answer from the launcher (HTTP $status). Waiting for $release to run."
-  deadline=$((SECONDS + ${WAIT_SECONDS:-120}))
-  while [ "$SECONDS" -lt "$deadline" ]; do
-    running=$(curl -fsS --proto "$protocol" -m 10 "$url/_launch/version" 2> /dev/null | jq -r .release 2> /dev/null || true)
-    if [ -n "$release" ] && [ "$running" = "$release" ]; then
-      echo "It runs."
-      return
+# The launcher answers at once with a token for this deploy, since a proxy may not wait for a slow start. The outcome is
+# then asked for until it is known. The launcher limits the time that a deploy takes; here, only the time without an answer
+# is limited.
+deploy() { # path, other curl options
+  local answer status error deploy silent=$SECONDS
+  answer=$(call "$token" -m 300 -X POST -H 'Prefer: respond-async' "${@:2}" "$url/_launch/$1") || answer+=$'\nno connection'
+  status=${answer##*$'\n'}
+  if [ "$status" != 202 ]; then
+    echo "${answer%$'\n'*}"
+    echo "::error::The launcher did not accept it (HTTP $status)"
+    return 1
+  fi
+  deploy=$(jq -r .token <<< "${answer%$'\n'*}")
+  echo "::add-mask::$deploy"
+  echo "Accepted. Waiting for the app to start."
+  while [ $((SECONDS - silent)) -lt "${WAIT_SECONDS:-120}" ]; do
+    answer=$(call "$deploy" -m 10 "$url/_launch/status" 2> /dev/null) || true
+    status=${answer##*$'\n'}
+    answer=${answer%$'\n'*}
+    if [ "$status" = 404 ]; then
+      echo "::error::The container restarted during the deploy, so the outcome is unknown. Run the job again."
+      return 1
     fi
-    sleep 2
+    case $status:$(jq -r .done <<< "$answer" 2> /dev/null) in
+      200:true)
+        echo "$answer"
+        [ "$(jq -r .ok <<< "$answer")" = true ] && return
+        error=$(jq -r .error <<< "$answer" | tr '\r\n' '  ')
+        echo "::error::It failed: $error"
+        return 1
+        ;;
+      200:false) silent=$SECONDS ;;
+    esac
+    sleep 1
   done
-  echo "::error::The release does not run. Running: ${running:-no answer}"
+  echo "::error::The launcher has stopped answering (HTTP ${status:-none}), so the outcome is unknown. Run the job again when it answers."
   return 1
 }
 
@@ -88,11 +96,11 @@ case $INPUT_STEP in
     trap 'rm -f "$archive"' EXIT
     tar -C "$INPUT_PATH" -czf "$archive" .
     get_token
-    upload "$archive"
+    deploy release -H 'Content-Type: application/gzip' --data-binary "@$archive"
     ;;
   restart)
     get_token
-    post --fail-with-body "$url/_launch/restart"
+    deploy restart
     ;;
   *) echo "::error::step must be check, upload or restart"; exit 1 ;;
 esac
