@@ -35,17 +35,50 @@ check() {
   { echo "hash=$hash"; echo "kind=$kind"; } >> "$GITHUB_OUTPUT"
 }
 
-post() {
+get_token() {
   if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
     echo "::error::No OIDC token. GitHub: permissions: id-token: write. Forgejo: enable-openid-connect: true."
     exit 1
   fi
-  local token
   token=$(curl -fsS -G --data-urlencode "audience=$url" -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
     "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
   echo "::add-mask::$token"
+}
+
+post() {
   # The token goes through a file descriptor rather than the arguments, which other processes can read.
-  curl -sS --proto "$protocol" --fail-with-body -m 300 -X POST -H @<(printf 'Authorization: Bearer %s\n' "$token") "$@"
+  curl -sS --proto "$protocol" -m 300 -X POST -H @<(printf 'Authorization: Bearer %s\n' "$token") "$@"
+}
+
+# A proxy may stop waiting for the answer before the release has started. The launcher goes on, and then tells what runs.
+upload() {
+  local answer status release running deadline
+  answer=$(mktemp)
+  # A lost connection is no answer, whatever status curl has seen before it, such as 100.
+  status=$(post -o "$answer" -w '%{http_code}' -H 'Content-Type: application/gzip' --data-binary "@$1" "$url/_launch/release") ||
+    status=lost
+  cat "$answer"
+  echo
+  rm -f "$answer"
+  case $status in
+    200) return ;;
+    lost | 502 | 503 | 504 | 52?) ;;
+    *) echo "::error::The release was not deployed (HTTP $status)"; return 1 ;;
+  esac
+  # The launcher names a release by the commit in the token.
+  release=$(jq -rR 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .sha // empty' <<< "$token")
+  echo "No answer from the launcher (HTTP $status). Waiting for $release to run."
+  deadline=$((SECONDS + ${WAIT_SECONDS:-120}))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    running=$(curl -fsS --proto "$protocol" -m 10 "$url/_launch/version" 2> /dev/null | jq -r .release 2> /dev/null || true)
+    if [ -n "$release" ] && [ "$running" = "$release" ]; then
+      echo "It runs."
+      return
+    fi
+    sleep 2
+  done
+  echo "::error::The release does not run. Running: ${running:-no answer}"
+  return 1
 }
 
 case $INPUT_STEP in
@@ -54,8 +87,12 @@ case $INPUT_STEP in
     archive=$(mktemp)
     trap 'rm -f "$archive"' EXIT
     tar -C "$INPUT_PATH" -czf "$archive" .
-    post -H 'Content-Type: application/gzip' --data-binary "@$archive" "$url/_launch/release"
+    get_token
+    upload "$archive"
     ;;
-  restart) post "$url/_launch/restart" ;;
+  restart)
+    get_token
+    post --fail-with-body "$url/_launch/restart"
+    ;;
   *) echo "::error::step must be check, upload or restart"; exit 1 ;;
 esac

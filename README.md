@@ -105,7 +105,8 @@ The action works in GitHub Actions and Forgejo Actions. The job proves who it is
 
 `check` compares a hash of `files` and `base-image` with the running container's. If they differ, or if there is no volume
 or no room on it, the job deploys a new image, with the platform's own downtime. List every file, apart from the app, that ends up in the image or
-decides how it is built. `upload` fails the job if the release did not start.
+decides how it is built. `upload` fails the job if the release did not start. If a proxy in front of the app stops waiting
+before the launcher answers, `upload` asks for up to two minutes whether the release runs.
 
 ## Secrets
 
