@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,7 +46,7 @@ func startProcess(command []string, dir string, env []string) (*process, error) 
 	return p, nil
 }
 
-func (p *process) signal(s syscall.Signal) { syscall.Kill(-p.cmd.Process.Pid, s) }
+func (p *process) signal(s syscall.Signal) error { return syscall.Kill(-p.cmd.Process.Pid, s) }
 
 func (p *process) exited() bool {
 	select {
@@ -62,14 +63,18 @@ func (p *process) result() string { return p.cmd.ProcessState.String() }
 // only the command itself: a wrapper may end before the app that it started, which still has the port and the volume.
 func (p *process) stop(timeout time.Duration) {
 	const pause = 10 * time.Millisecond
-	if !p.exited() {
-		p.signal(syscall.SIGTERM)
-		for deadline := time.Now().Add(timeout); !p.gone() && time.Now().Before(deadline); {
-			time.Sleep(pause)
-		}
+	if p.gone() {
+		return
+	}
+	p.signal(syscall.SIGTERM)
+	for deadline := time.Now().Add(timeout); !p.gone() && time.Now().Before(deadline); {
+		time.Sleep(pause)
 	}
 	for !p.gone() {
-		p.signal(syscall.SIGKILL)
+		if errors.Is(p.signal(syscall.SIGKILL), syscall.EPERM) {
+			// It runs as another user. Starting the next app beside it could damage data, so end the container with it.
+			log.Fatal("the app cannot be stopped: not permitted")
+		}
 		time.Sleep(pause)
 	}
 }
@@ -86,7 +91,7 @@ func (p *process) gone() bool {
 			break
 		}
 	}
-	return syscall.Kill(-p.cmd.Process.Pid, 0) != nil
+	return errors.Is(p.signal(0), syscall.ESRCH)
 }
 
 // run waits for a command that should end by itself.
