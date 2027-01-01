@@ -16,7 +16,7 @@ expect() { [[ "$2" == *"$3"* ]] || fail "$1: expected $3, got $2"; echo "ok: $1"
 docker build -q -t nordray-launch:test . > /dev/null
 docker build -q --build-arg LAUNCH=nordray-launch:test --build-arg SOURCE_VERSION=image -t "$id" example > /dev/null
 # The app shares the issuer's network, since an issuer without https must be on localhost.
-docker run -d --name "$id-issuer" -p 127.0.0.1::8080 -p 127.0.0.1::8082 -p 127.0.0.1::9000 -v "$PWD/example/test/issuer.mjs:/issuer.mjs:ro" \
+docker run -d --name "$id-issuer" -p 127.0.0.1::8080 -p 127.0.0.1::8082 -p 127.0.0.1::8083 -p 127.0.0.1::9000 -v "$PWD/example/test/issuer.mjs:/issuer.mjs:ro" \
   node:26-alpine node /issuer.mjs > /dev/null
 
 mkdir -m 755 "$work/vault" && cp example/test/one.kdbx "$work/vault/app.kdbx" && chmod 644 "$work/vault/app.kdbx"
@@ -49,9 +49,9 @@ check() { # The action's answer for the running container.
   grep "^$2=" "$work/output"
 }
 
-action_upload() { # commit, directory: the action's upload step, through a proxy that does not wait for a slow start.
+action_upload() { # commit, directory, port: the action's upload step, through a proxy that does not wait for a slow start.
   ACTIONS_ID_TOKEN_REQUEST_URL="http://$(docker port "$id-issuer" 9000 | head -1)/token?json=1&ref=refs/tags/v1&sha=$1" \
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN=x INPUT_STEP=upload INPUT_URL="http://$(docker port "$id-issuer" 8082 | head -1)" \
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN=x INPUT_STEP=upload INPUT_URL="http://$(docker port "$id-issuer" "${3:-8082}" | head -1)" \
     INPUT_PATH=$2 WAIT_SECONDS=12 ./action.sh 2>&1 && echo "exit 0"
 }
 
@@ -104,6 +104,10 @@ expect "the action sees that it runs" "$result" "exit 0"
 result=$(action_upload "$b" "$work/slowbad" || true)
 expect "the action sees that another one does not" "$result" "::error::The release does not run. Running: $c"
 if [[ $result == *"exit 0"* ]]; then fail "the action reports success"; fi
+d=$(printf 'd%.0s' {1..40})
+result=$(action_upload "$d" "$work/slow" 8083 || true)
+expect "a proxy drops the connection" "$result" "HTTP lost"
+expect "the action sees that the release runs" "$result" "exit 0"
 expect "the action deploys a quick release" "$(action_upload "$a" example/app)" "exit 0"
 result=$(action_upload "$b" "$work/bad" || true)
 expect "the action passes on a refusal at once" "$result" "::error::The release was not deployed (HTTP 500)"

@@ -54,14 +54,16 @@ post() {
 upload() {
   local answer status release running deadline
   answer=$(mktemp)
-  status=$(post -o "$answer" -w '%{http_code}' -H 'Content-Type: application/gzip' --data-binary "@$1" "$url/_launch/release") || true
+  # A lost connection is no answer, whatever status curl has seen before it, such as 100.
+  status=$(post -o "$answer" -w '%{http_code}' -H 'Content-Type: application/gzip' --data-binary "@$1" "$url/_launch/release") ||
+    status=lost
   cat "$answer"
   echo
   rm -f "$answer"
   case $status in
     200) return ;;
-    000 | 502 | 503 | 504 | 52?) ;;
-    *) echo "::error::The release was not deployed (HTTP ${status:-none})"; return 1 ;;
+    lost | 502 | 503 | 504 | 52?) ;;
+    *) echo "::error::The release was not deployed (HTTP $status)"; return 1 ;;
   esac
   # The launcher names a release by the commit in the token.
   release=$(jq -rR 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .sha // empty' <<< "$token")
