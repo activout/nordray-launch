@@ -16,7 +16,7 @@ expect() { [[ "$2" == *"$3"* ]] || fail "$1: expected $3, got $2"; echo "ok: $1"
 docker build -q -t nordray-launch:test . > /dev/null
 docker build -q --build-arg LAUNCH=nordray-launch:test --build-arg SOURCE_VERSION=image -t "$id" example > /dev/null
 # The app shares the issuer's network, since an issuer without https must be on localhost.
-docker run -d --name "$id-issuer" -p 127.0.0.1::8080 -v "$PWD/example/test/issuer.mjs:/issuer.mjs:ro" \
+docker run -d --name "$id-issuer" -p 127.0.0.1::8080 -p 127.0.0.1::8082 -p 127.0.0.1::9000 -v "$PWD/example/test/issuer.mjs:/issuer.mjs:ro" \
   node:26-alpine node /issuer.mjs > /dev/null
 
 mkdir -m 755 "$work/vault" && cp example/test/one.kdbx "$work/vault/app.kdbx" && chmod 644 "$work/vault/app.kdbx"
@@ -47,6 +47,12 @@ check() { # The action's answer for the running container.
   GITHUB_OUTPUT="$work/output" INPUT_STEP=check INPUT_URL=$1 INPUT_FILES=example/Dockerfile INPUT_BASE_IMAGE="" \
     ./action.sh > /dev/null 2>&1 || fail "the action's check failed"
   grep "^$2=" "$work/output"
+}
+
+action_upload() { # commit, directory: the action's upload step, through a proxy that does not wait for a slow start.
+  ACTIONS_ID_TOKEN_REQUEST_URL="http://$(docker port "$id-issuer" 9000 | head -1)/token?json=1&ref=refs/tags/v1&sha=$1" \
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN=x INPUT_STEP=upload INPUT_URL="http://$(docker port "$id-issuer" 8082 | head -1)" \
+    INPUT_PATH=$2 WAIT_SECONDS=12 ./action.sh 2>&1 && echo "exit 0"
 }
 
 for url in "file://$PWD/LICENSE#" http://app.example.com https://user@app.example.com https://app.example.com/path \
@@ -87,6 +93,20 @@ rm "$work/probe"; wait "$probe"; kill "$stream" 2> /dev/null || true
 if grep -v '^200 ' "$work/codes"; then fail "requests failed"; fi
 echo "ok: none of $(wc -l < "$work/codes" | tr -d ' ') requests failed, the slowest took $(sort -k2 -n "$work/codes" | tail -1 | cut -d' ' -f2) s"
 [ -s "$work/stream" ] || fail "nothing was streamed"
+
+mkdir "$work/slow" "$work/slowbad"
+{ echo 'await new Promise((done) => setTimeout(done, 4000));'; cat example/app/server.mjs; } > "$work/slow/server.mjs"
+echo 'setTimeout(() => process.exit(1), 4000)' > "$work/slowbad/server.mjs"
+c=$(printf 'c%.0s' {1..40})
+result=$(action_upload "$c" "$work/slow" || true)
+expect "a proxy gives up on a slow release" "$result" "HTTP 504"
+expect "the action sees that it runs" "$result" "exit 0"
+result=$(action_upload "$b" "$work/slowbad" || true)
+expect "the action sees that another one does not" "$result" "::error::The release does not run. Running: $c"
+if [[ $result == *"exit 0"* ]]; then fail "the action reports success"; fi
+expect "the action deploys a quick release" "$(action_upload "$a" example/app)" "exit 0"
+result=$(action_upload "$b" "$work/bad" || true)
+expect "the action passes on a refusal at once" "$result" "::error::The release was not deployed (HTTP 500)"
 
 began=$SECONDS
 docker restart -t 30 "$id" > /dev/null
