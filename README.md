@@ -128,7 +128,10 @@ only tags may deploy: a restart runs no new code.
 - **Open streams lengthen the pause.** Requests that have not finished after `LAUNCH_DRAIN_TIMEOUT` keep running until the app
   ends them during its own shutdown. New requests wait meanwhile. Let the app close its streams soon after SIGTERM.
 - **Rolling back does not undo database changes.** If a failed release has already changed the database, the previous one runs
-  on the changed one.
+  on the changed one. An app that refuses a newer schema at start then ends the container, again and again. One that refuses it
+  later looks healthy but fails. Deploy a corrected release, not an older one: as an upload if the app still answers, otherwise
+  `check` chooses an image. To lower the risk, change the schema as late as possible in the start, or only in ways that the
+  previous release can live with.
 - **A new image wins** over releases uploaded to the one before. When the container restarts with the same image, the last upload
   runs.
 - **Disk:** the running release stays on the volume, and a second one while it is being uploaded.
