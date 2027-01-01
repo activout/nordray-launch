@@ -715,6 +715,36 @@ func TestStreamsAndSockets(t *testing.T) {
 	want(t, "socket", line, "echo hello\n")
 }
 
+// A shell ends at SIGTERM without waiting for the app that it started.
+func TestStopWaitsForTheChildrenOfAWrapper(t *testing.T) {
+	for _, test := range []struct {
+		name, onTerm string
+		timeout      time.Duration
+		finishes     bool
+	}{
+		{"finishes", "sleep 0.5; echo finished >> log; exit", 5 * time.Second, true},
+		{"is killed", "", 300 * time.Millisecond, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			app := `trap "` + test.onTerm + `" TERM; echo started > log; while :; do sleep 0.05; done`
+			p, err := startProcess([]string{"sh", "-c", `sh -c "$APP"; exit $?`}, dir, append(os.Environ(), "APP="+app))
+			if err != nil {
+				t.Fatal(err)
+			}
+			log := func() string { text, _ := os.ReadFile(filepath.Join(dir, "log")); return string(text) }
+			for deadline := time.Now().Add(5 * time.Second); log() == "" && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			p.stop(test.timeout)
+			if err := syscall.Kill(-p.cmd.Process.Pid, 0); err == nil {
+				t.Error("something of the app is left")
+			}
+			want(t, "finished", strings.Contains(log(), "finished"), test.finishes)
+		})
+	}
+}
+
 func TestARunningRequestIsFinishedBeforeTheSwap(t *testing.T) {
 	l := launch(t)
 	answer := make(chan string)

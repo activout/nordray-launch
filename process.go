@@ -58,17 +58,35 @@ func (p *process) exited() bool {
 
 func (p *process) result() string { return p.cmd.ProcessState.String() }
 
-// stop asks the process to finish and kills what is left of its group after the timeout.
+// stop asks the app to finish and kills what is left of it after the timeout. It returns when all of its group is gone, not
+// only the command itself: a wrapper may end before the app that it started, which still has the port and the volume.
 func (p *process) stop(timeout time.Duration) {
+	const pause = 10 * time.Millisecond
 	if !p.exited() {
 		p.signal(syscall.SIGTERM)
-		select {
-		case <-p.done:
-		case <-time.After(timeout):
+		for deadline := time.Now().Add(timeout); !p.gone() && time.Now().Before(deadline); {
+			time.Sleep(pause)
 		}
 	}
-	p.signal(syscall.SIGKILL)
-	<-p.done
+	for !p.gone() {
+		p.signal(syscall.SIGKILL)
+		time.Sleep(pause)
+	}
+}
+
+// gone tells whether nothing is left of the process group.
+func (p *process) gone() bool {
+	if !p.exited() {
+		return false
+	}
+	// As process 1, this process becomes the parent of a wrapper's children. Until it has waited for them they remain in
+	// the group, although dead. The command itself has been waited for already.
+	for {
+		if pid, err := syscall.Wait4(-p.cmd.Process.Pid, nil, syscall.WNOHANG, nil); pid <= 0 || err != nil {
+			break
+		}
+	}
+	return syscall.Kill(-p.cmd.Process.Pid, 0) != nil
 }
 
 // run waits for a command that should end by itself.
