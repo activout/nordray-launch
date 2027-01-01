@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,7 +46,7 @@ func startProcess(command []string, dir string, env []string) (*process, error) 
 	return p, nil
 }
 
-func (p *process) signal(s syscall.Signal) { syscall.Kill(-p.cmd.Process.Pid, s) }
+func (p *process) signal(s syscall.Signal) error { return syscall.Kill(-p.cmd.Process.Pid, s) }
 
 func (p *process) exited() bool {
 	select {
@@ -58,17 +59,39 @@ func (p *process) exited() bool {
 
 func (p *process) result() string { return p.cmd.ProcessState.String() }
 
-// stop asks the process to finish and kills what is left of its group after the timeout.
+// stop asks the app to finish and kills what is left of it after the timeout. It returns when all of its group is gone, not
+// only the command itself: a wrapper may end before the app that it started, which still has the port and the volume.
 func (p *process) stop(timeout time.Duration) {
+	const pause = 10 * time.Millisecond
+	if p.gone() {
+		return
+	}
+	p.signal(syscall.SIGTERM)
+	for deadline := time.Now().Add(timeout); !p.gone() && time.Now().Before(deadline); {
+		time.Sleep(pause)
+	}
+	for !p.gone() {
+		if errors.Is(p.signal(syscall.SIGKILL), syscall.EPERM) {
+			// It runs as another user. Starting the next app beside it could damage data, so end the container with it.
+			log.Fatal("the app cannot be stopped: not permitted")
+		}
+		time.Sleep(pause)
+	}
+}
+
+// gone tells whether nothing is left of the process group.
+func (p *process) gone() bool {
 	if !p.exited() {
-		p.signal(syscall.SIGTERM)
-		select {
-		case <-p.done:
-		case <-time.After(timeout):
+		return false
+	}
+	// As process 1, this process becomes the parent of a wrapper's children. Until it has waited for them they remain in
+	// the group, although dead. The command itself has been waited for already.
+	for {
+		if pid, err := syscall.Wait4(-p.cmd.Process.Pid, nil, syscall.WNOHANG, nil); pid <= 0 || err != nil {
+			break
 		}
 	}
-	p.signal(syscall.SIGKILL)
-	<-p.done
+	return errors.Is(p.signal(0), syscall.ESRCH)
 }
 
 // run waits for a command that should end by itself.
