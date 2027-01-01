@@ -737,6 +737,7 @@ func TestStopWaitsForTheChildrenOfAWrapper(t *testing.T) {
 			for deadline := time.Now().Add(5 * time.Second); log() == "" && time.Now().Before(deadline); {
 				time.Sleep(10 * time.Millisecond)
 			}
+			want(t, "started", strings.Contains(log(), "started"), true)
 			if strings.Contains(test.wrapper, "& exit") {
 				<-p.done
 			}
