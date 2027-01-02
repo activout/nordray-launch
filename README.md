@@ -112,7 +112,9 @@ a proxy in front of it that limits how long a request may take. Visitors' reques
 limit: set `LAUNCH_START_TIMEOUT` well below it. If the container restarts during a deploy, the job fails because the outcome
 is unknown. Run it again.
 
-Use the same version of the action and of the launcher in the image. The launcher refuses uploads from the action of v0.1.0.
+Use the same version of the action and of the launcher in the image. The examples here name v0.1.0, which differs: it answers an
+upload when the release has started, so a proxy may give up before that. Later versions work as described here and refuse uploads
+from the action of v0.1.0.
 
 ## Secrets
 

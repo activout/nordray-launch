@@ -54,7 +54,7 @@ call() { # token, other curl options. Prints the answer and then, on a line of i
 # then asked for until it is known. The launcher limits the time that a deploy takes; here, only the time without an answer
 # is limited.
 deploy() { # path, other curl options
-  local answer status error deploy silent=$SECONDS
+  local answer status error deploy silent
   answer=$(call "$token" -m 300 -X POST -H 'Prefer: respond-async' "${@:2}" "$url/_launch/$1") || answer+=$'\nno connection'
   status=${answer##*$'\n'}
   if [ "$status" != 202 ]; then
@@ -65,6 +65,7 @@ deploy() { # path, other curl options
   deploy=$(jq -r .token <<< "${answer%$'\n'*}")
   echo "::add-mask::$deploy"
   echo "Accepted. Waiting for the app to start."
+  silent=$SECONDS
   while [ $((SECONDS - silent)) -lt "${WAIT_SECONDS:-120}" ]; do
     answer=$(call "$deploy" -m 10 "$url/_launch/status" 2> /dev/null) || true
     status=${answer##*$'\n'}

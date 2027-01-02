@@ -130,12 +130,17 @@ fails "the action fails when the container does not come back" "$(cat "$work/kil
 docker start "$id" > /dev/null
 locate
 expect "the action deploys a quick release" "$(action_upload "$a" example/app)" "exit 0"
+mkdir "$work/bin"
+printf '#!/usr/bin/env bash\n[[ $* != */_launch/release* ]] || sleep 4\nexec %s "$@"\n' "$(command -v curl)" > "$work/bin/curl"
+chmod +x "$work/bin/curl"
+expect "the time that an upload takes is not counted as silence" \
+  "$(PATH=$work/bin:$PATH WAIT_SECONDS=3 action_upload "$d" example/app || true)" "exit 0"
 
 started=$(docker logs "$id" 2>&1 | grep -c 'running release')
 began=$SECONDS
 docker restart -t 30 "$id" > /dev/null
 locate
-expect "keeps the release when the container restarts" "$(curl -s "$app/healthz")" "ok $a"
+expect "keeps the release when the container restarts" "$(curl -s "$app/healthz")" "ok $d"
 [ $((SECONDS - began)) -lt 15 ] || fail "stopping took too long"
 [ "$(docker logs "$id" 2>&1 | grep -c 'running release')" = $((started + 1)) ] || fail "did not restart once"
 
