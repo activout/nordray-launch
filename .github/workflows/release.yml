@@ -3,6 +3,9 @@
 # image's is also pushed to the registry. Verify with:
 #   gh attestation verify nordray-launch_<version>_linux_amd64 --repo activout/nordray-launch
 #   gh attestation verify oci://ghcr.io/activout/nordray-launch:<version> --repo activout/nordray-launch
+#
+# Then it publishes action/ to github.com/activout/nordray-launch-action with the same tag. GitHub's Marketplace wants an action
+# in a repository of its own without workflows. There is no tag that moves, such as v0: the action must match the launcher.
 name: release
 
 on:
@@ -61,3 +64,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$VERSION" dist/* --generate-notes
+
+  action:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: activout/nordray-launch-action
+          ssh-key: ${{ secrets.NORDRAY_LAUNCH_ACTION_DEPLOY_KEY }}
+          path: published
+      - name: Publish
+        working-directory: published
+        run: |
+          git rm -rq .
+          cp -R ../source/action/. .
+          sed -i "s/nordray-launch-action@v[0-9][0-9.]*/nordray-launch-action@$GITHUB_REF_NAME/g" README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit --allow-empty -m "nordray-launch $GITHUB_REF_NAME" -m "From $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+          git tag "$GITHUB_REF_NAME"
+          git push --atomic origin HEAD "refs/tags/$GITHUB_REF_NAME"
