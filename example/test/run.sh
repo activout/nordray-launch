@@ -52,20 +52,20 @@ upload() { tar -C "$2" -czf "$work/release.tgz" . && post release "$1" --data-bi
 check() { # The action's answer for the running container.
   : > "$work/output"
   GITHUB_OUTPUT="$work/output" INPUT_STEP=check INPUT_URL=$1 INPUT_FILES=example/Dockerfile INPUT_BASE_IMAGE="" \
-    ./action.sh > /dev/null 2>&1 || fail "the action's check failed"
+    action/action.sh > /dev/null 2>&1 || fail "the action's check failed"
   grep "^$2=" "$work/output"
 }
 
 action_upload() { # commit, directory: the action's upload step, through a proxy that does not wait for a slow start.
   ACTIONS_ID_TOKEN_REQUEST_URL="http://$(docker port "$id-issuer" 9000 | head -1)/token?json=1&ref=refs/tags/v1&sha=$1" \
     ACTIONS_ID_TOKEN_REQUEST_TOKEN=x INPUT_STEP=upload INPUT_URL="http://$(docker port "$id-issuer" 8082 | head -1)" \
-    INPUT_PATH=$2 WAIT_SECONDS=${WAIT_SECONDS:-20} ./action.sh 2>&1 && echo "exit 0"
+    INPUT_PATH=$2 WAIT_SECONDS=${WAIT_SECONDS:-20} action/action.sh 2>&1 && echo "exit 0"
 }
 
 for url in "file://$PWD/LICENSE#" http://app.example.com https://user@app.example.com https://app.example.com/path \
   'https://app.example.com?' 'https://app.example.com#' $'https://app.example.com\nx' -K/dev/null "" \
   'https://app[0-9].example.com' 'https://app.example.com:[8000-8002]' 'https://[1-3]' 'https://{a,b}.example.com'; do
-  if INPUT_STEP=check INPUT_URL=$url INPUT_FILES=LICENSE INPUT_BASE_IMAGE="" GITHUB_OUTPUT=/dev/null ./action.sh > "$work/output" 2>&1 ||
+  if INPUT_STEP=check INPUT_URL=$url INPUT_FILES=LICENSE INPUT_BASE_IMAGE="" GITHUB_OUTPUT=/dev/null action/action.sh > "$work/output" 2>&1 ||
     ! grep -q '^::error::url must be' "$work/output"; then fail "the action accepts the URL $url"; fi
 done
 echo "ok: refuses other URLs than an app's"

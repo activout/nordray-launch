@@ -33,7 +33,7 @@ COPY --from=build /app /
 FROM mcr.microsoft.com/dotnet/aspnet:11.0
 ARG SOURCE_VERSION=dev
 ARG LAUNCH_HASH=dev
-COPY --from=ghcr.io/activout/nordray-launch:v0.1.0 /nordray-launch /usr/local/bin/
+COPY --from=ghcr.io/activout/nordray-launch:v0.2.0 /nordray-launch /usr/local/bin/
 COPY --from=release / /app/release
 RUN mkdir -p /data && chown "$APP_UID" /data
 ENV SOURCE_VERSION=$SOURCE_VERSION \
@@ -75,13 +75,13 @@ Uploads are refused until issuer, audience, repository and ref are all set.
 
 ## Deploy from CI
 
-The action works in GitHub Actions and Forgejo Actions. The job proves who it is with its OIDC token, so no secret is needed:
+The [action](https://github.com/activout/nordray-launch-action) works in GitHub Actions and Forgejo Actions. The job proves who it is with its OIDC token, so no secret is needed:
 `permissions: { id-token: write, contents: read }` on GitHub, `enable-openid-connect: true` on Forgejo.
 
 ```yaml
 - uses: actions/checkout@v7
 - id: launch
-  uses: activout/nordray-launch@v0.1.0
+  uses: activout/nordray-launch-action@v0.2.0
   with:
     step: check
     url: https://app.example.com
@@ -91,7 +91,7 @@ The action works in GitHub Actions and Forgejo Actions. The job proves who it is
 - if: steps.launch.outputs.kind == 'release'
   run: docker build --target release --output type=local,dest=release .
 - if: steps.launch.outputs.kind == 'release'
-  uses: activout/nordray-launch@v0.1.0
+  uses: activout/nordray-launch-action@v0.2.0
   with:
     step: upload
     url: https://app.example.com
@@ -112,9 +112,8 @@ a proxy in front of it that limits how long a request may take. Visitors' reques
 limit: set `LAUNCH_START_TIMEOUT` well below it. If the container restarts during a deploy, the job fails because the outcome
 is unknown. Run it again.
 
-Use the same version of the action and of the launcher in the image. The examples here name v0.1.0, which differs: it answers an
-upload when the release has started, so a proxy may give up before that. Later versions work as described here and refuse uploads
-from the action of v0.1.0.
+Use the same version of the action and of the launcher in the image. When you come from v0.1.0, whose action was
+`activout/nordray-launch@v0.1.0`, change the address and both versions in one commit: newer launchers refuse that action.
 
 ## Secrets
 

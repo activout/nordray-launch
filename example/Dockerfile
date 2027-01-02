@@ -1,4 +1,4 @@
-ARG LAUNCH=ghcr.io/activout/nordray-launch:v0.1.0
+ARG LAUNCH=ghcr.io/activout/nordray-launch:v0.2.0
 FROM ${LAUNCH} AS launch
 
 # The app alone, which CI uploads: docker build --target release --output type=local,dest=release .

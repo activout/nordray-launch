@@ -16,4 +16,15 @@ jobs:
       - run: docker build --target test --output type=cacheonly .
       # The real binary as process 1 of a container, with a volume and nordray-vault.
       - run: example/test/run.sh
-      - run: shellcheck action.sh example/test/run.sh
+      - run: shellcheck action/action.sh example/test/run.sh
+      # action.yml itself: with no launcher to answer, an image is needed.
+      - id: launch
+        uses: ./action
+        with:
+          step: check
+          url: http://localhost:1
+      - run: test "$KIND" = image && [[ $HASH =~ ^[0-9a-f]{16}$ ]]
+        shell: bash
+        env:
+          KIND: ${{ steps.launch.outputs.kind }}
+          HASH: ${{ steps.launch.outputs.hash }}

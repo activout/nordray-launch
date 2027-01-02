@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The steps of action.yml.
+# The steps of action.yml. Source: action/ in github.com/activout/nordray-launch.
 set -euo pipefail
 url=${INPUT_URL%/}
 # Only an origin, so that curl cannot be made to read a file or another path, or send the token to several hosts: it
