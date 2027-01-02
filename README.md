@@ -105,8 +105,16 @@ The action works in GitHub Actions and Forgejo Actions. The job proves who it is
 
 `check` compares a hash of `files` and `base-image` with the running container's. If they differ, or if there is no volume
 or no room on it, the job deploys a new image, with the platform's own downtime. List every file, apart from the app, that ends up in the image or
-decides how it is built. `upload` fails the job if the release did not start. If a proxy in front of the app stops waiting
-before the launcher answers, `upload` asks for up to two minutes whether the release runs.
+decides how it is built. `upload` and `restart` wait until the app has started, and fail the job with the reason if it did not.
+
+The launcher accepts an upload as soon as it is unpacked and starts the release after that, so a slow start is no problem for
+a proxy in front of it that limits how long a request may take. Visitors' requests wait during the swap, though, and have that
+limit: set `LAUNCH_START_TIMEOUT` well below it. If the container restarts during a deploy, the job fails because the outcome
+is unknown. Run it again.
+
+Use the same version of the action and of the launcher in the image. The examples here name v0.1.0, which differs: it answers an
+upload when the release has started, so a proxy may give up before that. Later versions work as described here and refuse uploads
+from the action of v0.1.0.
 
 ## Secrets
 
@@ -157,7 +165,8 @@ data fills the volume, so make room:
 
 `GET /_launch/version` is public and shows the hash, the running release, and whether there is a volume
 and room for a release on it.
-`POST /_launch/release` and `POST /_launch/restart` need the token. All other requests go to the app unchanged.
+`POST /_launch/release` and `POST /_launch/restart` need the job's token and `Prefer: respond-async`. They answer 202 with a
+token for that deploy, and `GET /_launch/status` with it as bearer token answers `{"done":false}` and later how it went. All other requests go to the app unchanged.
 
 ## Build and test
 

@@ -42,6 +42,9 @@ func fakeApp() {
 	if _, err := os.Stat("broken"); err == nil {
 		os.Exit(3)
 	}
+	if _, err := os.Stat("slow"); err == nil {
+		time.Sleep(time.Second)
+	}
 	if f, err := os.OpenFile(os.Getenv("FAKE_STARTS"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		fmt.Fprintln(f, os.Getenv("SOURCE_VERSION"))
 		f.Close()
@@ -184,6 +187,12 @@ func (l *launched) post(t *testing.T, path, token string, body []byte) (int, str
 	t.Helper()
 	r, _ := http.NewRequest("POST", l.URL+path, bytes.NewReader(body))
 	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("Prefer", "respond-async")
+	return do(t, r)
+}
+
+func do(t *testing.T, r *http.Request) (int, string) {
+	t.Helper()
 	response, err := http.DefaultClient.Do(r)
 	if err != nil {
 		t.Fatal(err)
@@ -193,9 +202,52 @@ func (l *launched) post(t *testing.T, path, token string, body []byte) (int, str
 	return response.StatusCode, string(text)
 }
 
+func (l *launched) status(t *testing.T, token string) (int, string) {
+	t.Helper()
+	r, _ := http.NewRequest("GET", l.URL+"/_launch/status", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	return do(t, r)
+}
+
+func deployToken(t *testing.T, accepted string) string {
+	t.Helper()
+	var answer struct{ Token string }
+	json.Unmarshal([]byte(accepted), &answer)
+	if len(answer.Token) < 20 {
+		t.Fatalf("no token in %s", accepted)
+	}
+	return answer.Token
+}
+
+// run posts and, when that is accepted, waits for the outcome: 200 if it went well and 500 if not.
+func (l *launched) run(t *testing.T, path, token string, body []byte) (int, string) {
+	t.Helper()
+	status, text := l.post(t, path, token, body)
+	if status != 202 {
+		return status, text
+	}
+	return l.outcome(t, deployToken(t, text))
+}
+
+func (l *launched) outcome(t *testing.T, token string) (int, string) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		status, text := l.status(t, token)
+		want(t, "status of the status", status, 200)
+		if strings.Contains(text, `"done":true`) {
+			if strings.Contains(text, `"ok":true`) {
+				return 200, text
+			}
+			return 500, text
+		}
+	}
+	t.Fatal("the deploy does not end")
+	return 0, ""
+}
+
 func (l *launched) upload(t *testing.T, sha string, files ...string) (int, string) {
 	t.Helper()
-	return l.post(t, "/_launch/release", l.sign(token{sha: sha}, l.key), pack(files...))
+	return l.run(t, "/_launch/release", l.sign(token{sha: sha}, l.key), pack(files...))
 }
 
 func (l *launched) get(t *testing.T, path string) string {
@@ -302,6 +354,71 @@ func TestNoRequestFailsDuringSwapsAndFailuresAreRolledBack(t *testing.T) {
 	want(t, "files", len(found), 2)
 }
 
+func TestTheAnswerDoesNotWaitForTheStart(t *testing.T) {
+	l := launch(t)
+	job := l.sign(token{}, l.key)
+	began := time.Now()
+	status, body := l.post(t, "/_launch/release", job, pack("app", "slow"))
+	want(t, "status", status, 202)
+	want(t, "answers before the start", time.Since(began) < 900*time.Millisecond, true)
+	first := deployToken(t, body)
+	status, body = l.status(t, first)
+	want(t, "status while it starts", status, 200)
+	want(t, "while it starts", strings.TrimSpace(body), `{"done":false}`)
+	status, body = l.outcome(t, first)
+	want(t, body, status, 200)
+	want(t, "running", l.get(t, "/healthz"), "ok "+sha("a"))
+
+	_, body = l.post(t, "/_launch/release", job, pack("app"))
+	second := deployToken(t, body)
+	want(t, "the same commit again has a token of its own", second != first, true)
+	status, _ = l.outcome(t, second)
+	want(t, "again", status, 200)
+	want(t, "starts", l.startCount(), 2)
+	for what, token := range map[string]string{"none": "", "another": strings.Repeat("A", 26), "the job's": job} {
+		status, _ = l.status(t, token)
+		want(t, "status with token: "+what, status, 404)
+	}
+}
+
+func TestAnOlderActionIsRefused(t *testing.T) {
+	l := launch(t)
+	r, _ := http.NewRequest("POST", l.URL+"/_launch/release", bytes.NewReader(pack("app")))
+	r.Header.Set("Authorization", "Bearer "+l.sign(token{}, l.key))
+	status, _ := do(t, r)
+	want(t, "status", status, 400)
+	want(t, "starts", l.startCount(), 1)
+}
+
+func TestTheReasonIsKnownThoughNothingStartsAgain(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "down")
+	t.Setenv("FLAG", flag)
+	l := launch(t, func(c *config) {
+		c.command = []string{"sh", "-c", `[ -e "$FLAG" ] && exit 7; exec "$0"`, c.command[0]}
+	})
+	os.WriteFile(flag, nil, 0o600)
+	status, body := l.upload(t, sha("a"), "app")
+	want(t, "status", status, 500)
+	want(t, "says why in "+body, strings.Contains(body, "exit status 7"), true)
+	want(t, "before it has given up", len(l.s.fatal), 0)
+	select {
+	case <-l.s.fatal:
+	case <-time.After(5 * time.Second):
+		t.Error("does not give up")
+	}
+}
+
+func TestOnlyTheLatestDeploysAreRemembered(t *testing.T) {
+	var d deploys
+	for range keptDeploys + 5 {
+		d.begin(httptest.NewRecorder(), func(report func(result)) { report(result{}) })
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	want(t, "tokens", len(d.tokens), keptDeploys)
+	want(t, "results", len(d.results), keptDeploys)
+}
+
 func TestAnUploadThatCannotRunLeavesTheAppAlone(t *testing.T) {
 	l := launch(t)
 	good := pack("app")
@@ -363,6 +480,7 @@ func TestTheWholeUploadIsReadBeforeTheAnswer(t *testing.T) {
 	body := &counted{Reader: io.MultiReader(bytes.NewReader(pack("app")), io.LimitReader(rand.Reader, 20_000_000))}
 	r, _ := http.NewRequest("POST", l.URL+"/_launch/release", body)
 	r.Header.Set("Authorization", "Bearer "+l.sign(token{}, l.key))
+	r.Header.Set("Prefer", "respond-async")
 	response, err := http.DefaultClient.Do(r)
 	if err != nil {
 		t.Fatal(err)
@@ -409,8 +527,13 @@ func TestUploadsAndRestartsWaitForTheFirstStart(t *testing.T) {
 	s := newSupervisor(l.c, life)
 	defer func() { cancel(); s.end() }()
 	results := make(chan result, 2)
-	go func() { results <- s.deploy(sha("b"), bytes.NewReader(pack("app", "broken"))) }()
-	go func() { results <- s.restart() }()
+	report := func(r result) { results <- r }
+	go func() {
+		if swap, _ := s.receive(sha("b"), bytes.NewReader(pack("app", "broken"))); swap != nil {
+			swap(report)
+		}
+	}()
+	go s.restart(report)
 	time.Sleep(200 * time.Millisecond)
 	want(t, "finished early", len(results), 0)
 	if _, err := os.Stat(s.releases.path(sha("b")) + ".tmp"); err == nil {
@@ -429,8 +552,9 @@ func TestUploadsDoNotWaitForAStartThatNeverComes(t *testing.T) {
 	life, cancel := context.WithCancel(context.Background())
 	s := newSupervisor(&config{}, life)
 	cancel()
-	want(t, "deploy", s.deploy(sha("a"), nil).OK, false)
-	want(t, "restart", s.restart().OK, false)
+	swap, _ := s.receive(sha("a"), nil)
+	want(t, "deploy", swap == nil, true)
+	s.restart(func(r result) { want(t, "restart", r.OK, false) })
 }
 
 func TestRoomBeforeTheFirstUpload(t *testing.T) {
@@ -511,7 +635,7 @@ func TestTokens(t *testing.T) {
 		"restart, wrong key":   {"restart", l.sign(token{ref: "refs/heads/main"}, other), 401},
 		"restart, main branch": {"restart", l.sign(token{ref: "refs/heads/main"}, l.key), 200},
 	} {
-		status, _ := l.post(t, "/_launch/"+c.path, c.raw, nil)
+		status, _ := l.run(t, "/_launch/"+c.path, c.raw, nil)
 		want(t, what, status, c.status)
 	}
 	want(t, "starts", l.startCount(), 2)
@@ -568,7 +692,7 @@ func TestRestartReadsSecretsAnewAndAFailingCheckKeepsTheApp(t *testing.T) {
 		c.check = []string{"sh", "-c", `cat "$FAKE_SECRET" > /dev/null`}
 	})
 	restart := func() int {
-		status, _ := l.post(t, "/_launch/restart", l.sign(token{ref: "refs/heads/main"}, l.key), nil)
+		status, _ := l.run(t, "/_launch/restart", l.sign(token{ref: "refs/heads/main"}, l.key), nil)
 		return status
 	}
 	has := func(value string) {

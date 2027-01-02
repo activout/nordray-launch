@@ -107,35 +107,50 @@ func (s *supervisor) awaitBegin() error {
 	}
 }
 
-// deploy unpacks an upload and replaces the running app with it. If it does not start, the previous one is put back.
-func (s *supervisor) deploy(release string, body io.Reader) result {
+// receive unpacks an upload and returns what replaces the running app with it, which must then be called. An upload that
+// cannot be used gives nil and the reason.
+func (s *supervisor) receive(release string, body io.Reader) (swap func(report func(result)), refused result) {
 	if err := s.awaitBegin(); err != nil {
-		return s.refuse("not started", err)
+		return nil, s.refuse("not started", err)
 	}
 	s.upload.Lock()
-	defer s.upload.Unlock()
+	defer func() {
+		if swap == nil {
+			s.upload.Unlock()
+		}
+	}()
 	previous := s.running()                           // Only a deploy changes it.
 	s.releases.prune(previous, s.releases.recorded()) // What an interrupted upload left takes space.
 	if previous != "" && s.releases.recorded() != previous {
 		// The volume was full when it was uploaded.
 		if err := s.releases.keep(previous); err != nil {
-			return s.refuse(notRecorded, err)
+			return nil, s.refuse(notRecorded, err)
 		}
 	}
-	if release == previous {
-		return result{OK: true, Release: release}
+	if release != previous {
+		if err := s.releases.extract(release, body); err != nil {
+			return nil, s.refuse("unpacking failed", err)
+		}
 	}
-	if err := s.releases.extract(release, body); err != nil {
-		return s.refuse("unpacking failed", err)
-	}
+	return func(report func(result)) {
+		defer s.upload.Unlock()
+		if release == previous {
+			report(result{OK: true, Release: release})
+			return
+		}
+		s.swap(release, previous, report)
+	}, result{}
+}
+
+// swap replaces the running app with an unpacked release. If it does not start, the previous one is put back.
+func (s *supervisor) swap(release, previous string, report func(result)) {
 	s.change.Lock()
 	defer s.change.Unlock()
 	if err := s.check(); err != nil {
 		s.releases.remove(release)
-		return s.refuse("LAUNCH_CHECK failed", err)
+		report(s.refuse("LAUNCH_CHECK failed", err))
+		return
 	}
-
-	// From here the swap runs to its end even if the caller gives up.
 	r := s.replace(release)
 	if r.OK {
 		if err := s.releases.keep(release); err != nil {
@@ -143,30 +158,34 @@ func (s *supervisor) deploy(release string, body io.Reader) result {
 			r.OK, r.Error = false, notRecorded+": "+err.Error()
 		}
 		s.gate.open()
-		return r
+		report(r)
+		return
 	}
+	report(r) // Before the previous one is back: if that fails too, the container ends and the reason with it.
 	s.bringBack(previous)
 	s.releases.remove(release)
-	return r
 }
 
 // restart starts the running release again, so that it reads its configuration and secrets anew.
-func (s *supervisor) restart() result {
+func (s *supervisor) restart(report func(result)) {
 	if err := s.awaitBegin(); err != nil {
-		return s.refuse("not started", err)
+		report(s.refuse("not started", err))
+		return
 	}
 	s.change.Lock()
 	defer s.change.Unlock()
 	if err := s.check(); err != nil {
-		return s.refuse("LAUNCH_CHECK failed", err)
+		report(s.refuse("LAUNCH_CHECK failed", err))
+		return
 	}
 	r := s.replace(s.running())
 	if r.OK {
 		s.gate.open()
-	} else {
+	}
+	report(r)
+	if !r.OK {
 		s.bringBack(s.running())
 	}
-	return r
 }
 
 func (s *supervisor) refuse(what string, err error) result {

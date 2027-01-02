@@ -16,7 +16,7 @@ expect() { [[ "$2" == *"$3"* ]] || fail "$1: expected $3, got $2"; echo "ok: $1"
 docker build -q -t nordray-launch:test . > /dev/null
 docker build -q --build-arg LAUNCH=nordray-launch:test --build-arg SOURCE_VERSION=image -t "$id" example > /dev/null
 # The app shares the issuer's network, since an issuer without https must be on localhost.
-docker run -d --name "$id-issuer" -p 127.0.0.1::8080 -p 127.0.0.1::8082 -p 127.0.0.1::8083 -p 127.0.0.1::9000 -v "$PWD/example/test/issuer.mjs:/issuer.mjs:ro" \
+docker run -d --name "$id-issuer" -p 127.0.0.1::8080 -p 127.0.0.1::8082 -p 127.0.0.1::9000 -v "$PWD/example/test/issuer.mjs:/issuer.mjs:ro" \
   node:26-alpine node /issuer.mjs > /dev/null
 
 mkdir -m 755 "$work/vault" && cp example/test/one.kdbx "$work/vault/app.kdbx" && chmod 644 "$work/vault/app.kdbx"
@@ -35,10 +35,17 @@ locate() {
   for _ in $(seq 50); do curl -fs -m 5 "$app/healthz" > /dev/null && return; sleep 0.2; done
   fail "the app does not answer"
 }
-post() { # path, commit, other curl options
-  local token
+post() { # path, commit, other curl options. Prints the launcher's answer, or the outcome when it accepts.
+  local token answer deploy
   token=$(docker exec "$id-issuer" wget -qO- "http://localhost:9000/token?ref=refs/tags/v1&sha=$2")
-  curl -sS -X POST -H "Authorization: Bearer $token" "${@:3}" "$app/_launch/$1"
+  answer=$(curl -sS -X POST -H "Authorization: Bearer $token" -H 'Prefer: respond-async' "${@:3}" "$app/_launch/$1")
+  deploy=$(jq -r '.token // empty' <<< "$answer" 2> /dev/null || true)
+  while [ "$deploy" ]; do
+    answer=$(curl -sS -H "Authorization: Bearer $deploy" "$app/_launch/status")
+    [[ $answer != *'"done":false'* ]] && break
+    sleep 0.1
+  done
+  echo "$answer"
 }
 upload() { tar -C "$2" -czf "$work/release.tgz" . && post release "$1" --data-binary "@$work/release.tgz"; }
 
@@ -49,10 +56,10 @@ check() { # The action's answer for the running container.
   grep "^$2=" "$work/output"
 }
 
-action_upload() { # commit, directory, port: the action's upload step, through a proxy that does not wait for a slow start.
+action_upload() { # commit, directory: the action's upload step, through a proxy that does not wait for a slow start.
   ACTIONS_ID_TOKEN_REQUEST_URL="http://$(docker port "$id-issuer" 9000 | head -1)/token?json=1&ref=refs/tags/v1&sha=$1" \
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN=x INPUT_STEP=upload INPUT_URL="http://$(docker port "$id-issuer" "${3:-8082}" | head -1)" \
-    INPUT_PATH=$2 WAIT_SECONDS=12 ./action.sh 2>&1 && echo "exit 0"
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN=x INPUT_STEP=upload INPUT_URL="http://$(docker port "$id-issuer" 8082 | head -1)" \
+    INPUT_PATH=$2 WAIT_SECONDS=${WAIT_SECONDS:-20} ./action.sh 2>&1 && echo "exit 0"
 }
 
 for url in "file://$PWD/LICENSE#" http://app.example.com https://user@app.example.com https://app.example.com/path \
@@ -97,27 +104,45 @@ echo "ok: none of $(wc -l < "$work/codes" | tr -d ' ') requests failed, the slow
 mkdir "$work/slow" "$work/slowbad"
 { echo 'await new Promise((done) => setTimeout(done, 4000));'; cat example/app/server.mjs; } > "$work/slow/server.mjs"
 echo 'setTimeout(() => process.exit(1), 4000)' > "$work/slowbad/server.mjs"
-c=$(printf 'c%.0s' {1..40})
-result=$(action_upload "$c" "$work/slow" || true)
-expect "a proxy gives up on a slow release" "$result" "HTTP 504"
-expect "the action sees that it runs" "$result" "exit 0"
-result=$(action_upload "$b" "$work/slowbad" || true)
-expect "the action sees that another one does not" "$result" "::error::The release does not run. Running: $c"
-if [[ $result == *"exit 0"* ]]; then fail "the action reports success"; fi
-d=$(printf 'd%.0s' {1..40})
-result=$(action_upload "$d" "$work/slow" 8083 || true)
-expect "a proxy drops the connection" "$result" "HTTP lost"
-expect "the action sees that the release runs" "$result" "exit 0"
-expect "the action deploys a quick release" "$(action_upload "$a" example/app)" "exit 0"
-result=$(action_upload "$b" "$work/bad" || true)
-expect "the action passes on a refusal at once" "$result" "::error::The release was not deployed (HTTP 500)"
+fails() { # what, result, error
+  expect "$1" "$2" "::error::$3"
+  if [[ $2 == *"exit 0"* ]]; then fail "$1: the action reports success"; fi
+}
+c=$(printf 'c%.0s' {1..40}) d=$(printf 'd%.0s' {1..40})
+expect "the action waits for a slow release longer than a proxy does" "$(action_upload "$c" "$work/slow" || true)" "exit 0"
+expect "it runs" "$(curl -s "$app/healthz")" "ok $c"
+fails "the action tells why a slow release failed" "$(action_upload "$b" "$work/slowbad" || true)" "It failed: the app ended: exit status 1"
+expect "the one before runs" "$(curl -s "$app/healthz")" "ok $c"
+fails "the action passes on a refusal" "$(mkdir "$work/none" && action_upload "$b" "$work/none" || true)" "The launcher did not accept it (HTTP 500)"
 
+action_upload "$d" "$work/slow" > "$work/killed" & action=$!
+for _ in $(seq 50); do grep -q Accepted "$work/killed" && break; sleep 0.1; done
+docker kill "$id" > /dev/null && docker start "$id" > /dev/null
+wait "$action" || true
+fails "the action fails when the container restarts meanwhile" "$(cat "$work/killed")" "The container restarted during the deploy"
+locate
+expect "the one before the restart runs" "$(curl -s "$app/healthz")" "ok $c"
+WAIT_SECONDS=3 action_upload "$d" "$work/slow" > "$work/killed" & action=$!
+for _ in $(seq 50); do grep -q Accepted "$work/killed" && break; sleep 0.1; done
+docker kill "$id" > /dev/null
+wait "$action" || true
+fails "the action fails when the container does not come back" "$(cat "$work/killed")" "The launcher has stopped answering"
+docker start "$id" > /dev/null
+locate
+expect "the action deploys a quick release" "$(action_upload "$a" example/app)" "exit 0"
+mkdir "$work/bin"
+printf '#!/usr/bin/env bash\n[[ $* != */_launch/release* ]] || sleep 4\nexec %s "$@"\n' "$(command -v curl)" > "$work/bin/curl"
+chmod +x "$work/bin/curl"
+expect "the time that an upload takes is not counted as silence" \
+  "$(PATH=$work/bin:$PATH WAIT_SECONDS=3 action_upload "$d" example/app || true)" "exit 0"
+
+started=$(docker logs "$id" 2>&1 | grep -c 'running release')
 began=$SECONDS
 docker restart -t 30 "$id" > /dev/null
 locate
-expect "keeps the release when the container restarts" "$(curl -s "$app/healthz")" "ok $a"
+expect "keeps the release when the container restarts" "$(curl -s "$app/healthz")" "ok $d"
 [ $((SECONDS - began)) -lt 15 ] || fail "stopping took too long"
-[ "$(docker logs "$id" 2>&1 | grep -c 'running release')" = 2 ] || fail "did not restart once"
+[ "$(docker logs "$id" 2>&1 | grep -c 'running release')" = $((started + 1)) ] || fail "did not restart once"
 
 docker exec "$id" sh -c '(sh -c "sleep 1 & exec sleep 0.1" &)'; sleep 12
 expect "leaves no dead processes" "zombies: $(docker exec "$id" ps -o stat | grep -c '^Z')" "zombies: 0"
